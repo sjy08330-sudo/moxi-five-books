@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>墨戏 · 五卷书 — AI 网文创作工坊</title>
+  <meta name="description" content="以五部经典网文为墨，研一池新故事。择定偏好，落笔成文。">
+  <link rel="stylesheet" href="fonts/fonts.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/config.js" defer></script>
+  <script src="js/prompts.js" defer></script>
+  <script src="js/ink.js" defer></script>
+  <script src="js/app.js" defer></script>
+</head>
+<body data-font="song">
+
+  <!-- 水墨背景层 -->
+  <div class="ink-bg" aria-hidden="true">
+    <div class="ink-blob blob-1"></div>
+    <div class="ink-blob blob-2"></div>
+    <div class="ink-blob blob-3"></div>
+    <div class="paper-grain"></div>
+  </div>
+
+  <header class="site-header">
+    <a class="brand" href="#reader" aria-label="墨戏·五卷书 返回阅读区">
+      <span class="brand-seal" id="brand-seal" aria-hidden="true"></span>
+      <span class="brand-text">
+        <span class="brand-title">墨戏 · 五卷书</span>
+        <span class="brand-sub">读五卷书，成一篇文章</span>
+      </span>
+    </a>
+    <nav class="header-actions" aria-label="页面操作">
+      <button id="btn-random" class="btn btn-fortune" type="button" title="一键随机生成">
+        <span class="fortune-icon" aria-hidden="true">签</span><span class="fortune-text">一键随机</span>
+      </button>
+      <button id="btn-library" class="btn btn-quiet" type="button">书库</button>
+      <button id="btn-open-options" class="btn btn-quiet btn-drawer" type="button">研墨设定</button>
+      <button id="btn-view-prompt" class="btn btn-quiet btn-hide-sm" type="button">观提示词</button>
+      <span id="user-chip" class="user-chip" hidden></span>
+      <button id="btn-logout" class="btn btn-quiet btn-hide-sm" type="button" hidden>退出</button>
+    </nav>
+  </header>
+
+  <!-- 抽签结果浮层 -->
+  <div id="fortune-toast" class="fortune-toast" aria-hidden="true" hidden></div>
+
+  <div class="app-layout">
+
+    <!-- 偏好设定面板 -->
+    <aside id="options-panel" class="options-panel" aria-label="创作偏好设定">
+      <div class="panel-head">
+        <h2 class="panel-title">研墨 · 设定</h2>
+        <button id="btn-close-options" class="btn btn-icon" type="button" aria-label="关闭设定面板" aria-hidden="true" tabindex="-1">×</button>
+      </div>
+      <div id="option-groups" class="option-groups"></div>
+      <div class="panel-foot">
+        <div class="foot-row">
+          <button id="btn-generate" class="btn btn-primary btn-block" type="button">
+            <span class="btn-label">研墨成文</span>
+          </button>
+        </div>
+        <div id="quota-bar" class="quota-bar" hidden>
+          <p id="quota-msg" class="quota-msg" aria-live="polite"></p>
+          <div class="quota-row">
+            <input id="quota-pwd" type="text" placeholder="解锁密码" autocomplete="off" maxlength="32" aria-label="解锁密码">
+            <button id="btn-quota-unlock" class="btn btn-quiet" type="button">解锁</button>
+          </div>
+        </div>
+        <p class="panel-note">DeepSeek-V4-Flash 驱动 · 密钥直连，商用请后移</p>
+      </div>
+    </aside>
+
+    <!-- 阅读区 -->
+    <main id="reader" class="reader" aria-label="阅读区">
+      <div class="reader-scroll">
+        <section class="reader-inner" aria-label="生成的文章">
+          <div class="colophon-side" id="colophon-side" aria-hidden="true"></div>
+          <header class="reader-head">
+            <span id="story-seal" class="story-seal" aria-hidden="true"></span>
+            <h1 id="story-title" class="story-title">新墨未干 · 未定名</h1>
+            <p id="story-meta" class="story-meta">择定偏好，落笔即成篇</p>
+          </header>
+          <div id="story-body" class="story-body" aria-label="正文"></div>
+          <footer class="reader-foot">
+            <div class="reader-toolbar">
+              <button id="btn-favorite" class="btn btn-heart" type="button" hidden aria-pressed="false">
+                <span class="heart" aria-hidden="true">♡</span><span class="heart-label">收藏</span>
+              </button>
+              <button id="btn-stop" class="btn btn-quiet" type="button" hidden>止墨</button>
+              <button id="btn-continue" class="btn btn-quiet" type="button" hidden>续写</button>
+              <button id="btn-copy" class="btn btn-quiet" type="button" hidden>抄录</button>
+              <button id="btn-export" class="btn btn-quiet" type="button" hidden>存卷</button>
+            </div>
+            <p id="gen-status" class="gen-status" aria-hidden="true">候墨</p>
+          </footer>
+        </section>
+      </div>
+    </main>
+
+    <!-- 手机端左右分页指示器 -->
+    <nav class="page-tabs" aria-label="手机端页面切换">
+      <button class="page-tab is-active" data-target="options" type="button" aria-current="page">研墨设定</button>
+      <span class="page-tab-divider" aria-hidden="true"></span>
+      <button class="page-tab" data-target="reader" type="button">阅读</button>
+    </nav>
+
+  </div>
+
+  <footer class="site-footer">
+    <span id="footer-seal" class="footer-seal" aria-hidden="true"></span>
+    <p class="footer-note"><span class="note-short">丙午年 · 孟秋 墨戏署 · 仅供演示</span><span class="note-long"> · 密钥直连仅供演示，商业部署请将 API 密钥后移至服务端</span></p>
+  </footer>
+
+  <!-- 提示词抽屉 -->
+  <div id="prompt-drawer" class="prompt-drawer" role="dialog" aria-modal="true" aria-labelledby="prompt-title" hidden>
+    <div class="prompt-panel">
+      <div class="prompt-head">
+        <h2 id="prompt-title" class="prompt-title">提示词 · 观墨</h2>
+        <button id="btn-close-prompt" class="btn btn-icon" type="button" aria-label="关闭提示词面板">×</button>
+      </div>
+      <pre id="prompt-content" class="prompt-content"></pre>
+    </div>
+  </div>
+
+  <!-- 书库抽屉 -->
+  <div id="library-drawer" class="library-drawer" role="dialog" aria-modal="true" aria-labelledby="library-title" hidden>
+    <div class="library-panel">
+      <div class="prompt-head">
+        <h2 id="library-title" class="prompt-title">我的书库</h2>
+        <button id="btn-close-library" class="btn btn-icon" type="button" aria-label="关闭书库">×</button>
+      </div>
+      <div id="library-list" class="library-list"></div>
+      <div class="profile-box" id="profile-box" hidden>
+        <h3 class="profile-title">喜好洞察 · 空间向量</h3>
+        <div id="profile-tags" class="profile-tags"></div>
+        <button id="btn-profile-apply" class="btn btn-quiet btn-block" type="button">按此喜好研墨</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 登录界面 -->
+  <div id="auth-screen" class="auth-screen" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <span class="auth-seal" id="auth-seal" aria-hidden="true"></span>
+      <h1 id="auth-title" class="auth-title">墨戏 · 五卷书</h1>
+      <p class="auth-sub">登录后，你的书稿与喜好将入个人书库</p>
+      <form id="auth-form" class="auth-form" autocomplete="on">
+        <label class="auth-field">
+          <span class="auth-label">名号</span>
+          <input id="auth-user" name="username" type="text" placeholder="你的名号" maxlength="20" autocomplete="username" required>
+        </label>
+        <label class="auth-field">
+          <span class="auth-label">暗语</span>
+          <input id="auth-pass" name="password" type="password" placeholder="登录暗语（≥4 位）" autocomplete="current-password" required>
+        </label>
+        <p id="auth-msg" class="auth-msg" aria-live="polite"></p>
+        <button id="auth-submit" class="btn btn-primary btn-block" type="submit">
+          <span class="btn-label" id="auth-submit-label">入阁</span>
+        </button>
+        <button id="auth-toggle" class="btn btn-quiet btn-block" type="button">没有名号？点此注册</button>
+      </form>
+      <p class="auth-note">账户与书稿存于本机浏览器（localStorage），换设备不互通 · 纯前端演示方案</p>
+    </div>
+  </div>
+
+  <div id="live-region" class="sr-only" aria-live="polite"></div>
+</body>
+</html>
