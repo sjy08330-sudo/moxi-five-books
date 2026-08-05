@@ -1,0 +1,71 @@
+import { expect, test } from "@playwright/test";
+import path from "node:path";
+
+const qaDir = process.env.MOXI_QA_DIR;
+
+async function hideDevelopmentChrome(page: import("@playwright/test").Page) {
+  await page.locator("nextjs-portal").evaluateAll((portals) => {
+    portals.forEach((portal) => ((portal as HTMLElement).style.display = "none"));
+  });
+}
+
+test.beforeEach(async ({ page }) => {
+  const errors: string[] = [];
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/studio");
+  await expect(page).toHaveTitle(/墨戏五卷书/);
+  await expect(page.getByText("写一卷，只属于你的故事")).toBeVisible();
+  await expect(page.locator("[data-nextjs-dialog-overlay]")).toHaveCount(0);
+  (page as typeof page & { __consoleErrors?: string[] }).__consoleErrors = errors;
+});
+
+test.afterEach(async ({ page }) => {
+  const errors = (page as typeof page & { __consoleErrors?: string[] }).__consoleErrors ?? [];
+  expect(errors, `browser console errors:\n${errors.join("\n")}`).toEqual([]);
+});
+
+test("desktop creation flow reaches a streamed first chapter", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium-desktop", "desktop flow only");
+  const chapterChoices = page.locator(".chapter-grid button");
+  await expect(chapterChoices).toHaveCount(4);
+  await expect(chapterChoices).toHaveText(["5章", "10章", "15章", "20章"]);
+  await expect(page.locator(".chapter-grid button.selected")).toContainText("10章");
+  if (qaDir) {
+    await hideDevelopmentChrome(page);
+    await page.screenshot({ path: path.join(qaDir, "moxi-studio-desktop.png"), fullPage: false });
+  }
+
+  await page.getByRole("button", { name: "一键随机生成" }).click();
+  await expect(page.getByLabel("主角甲")).not.toHaveValue("");
+  await expect(page.locator(".chapter-grid button.selected")).toHaveCount(1);
+
+  await page.getByRole("button", { name: "开始落笔" }).click();
+  await expect(page).toHaveURL(/\/library\?book=.*generate=1/);
+  await expect(page.locator(".chapter-content")).toContainText("雨丝斜斜地穿过青瓦", { timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "继续生成下一章" })).toBeVisible();
+
+  const heart = page.getByRole("button", { name: "收藏作品" });
+  await heart.click();
+  await expect(page.getByRole("button", { name: "取消收藏" })).toBeVisible();
+  await page.getByRole("button", { name: "霞鹜文楷" }).click();
+  await expect(page.locator(".chapter-content")).toHaveClass(/font-wenkai/);
+
+  if (qaDir) {
+    await hideDevelopmentChrome(page);
+    await page.screenshot({ path: path.join(qaDir, "moxi-library-desktop.png"), fullPage: false });
+  }
+});
+
+test("mobile studio remains usable without horizontal overflow", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium-mobile", "mobile flow only");
+  await expect(page.getByRole("button", { name: "开始落笔" })).toBeVisible();
+  const dimensions = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+  expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.clientWidth + 1);
+  await page.getByRole("button", { name: "15章" }).click();
+  await expect(page.locator(".chapter-grid button.selected")).toContainText("15章");
+  if (qaDir) {
+    await hideDevelopmentChrome(page);
+    await page.screenshot({ path: path.join(qaDir, "moxi-studio-mobile.png"), fullPage: true });
+  }
+});
