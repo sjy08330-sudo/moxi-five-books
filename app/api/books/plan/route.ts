@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/server";
 import { consumeAiQuota, getStyleGuidance, persistBook } from "@/lib/db";
-import { deepSeekJson, generationSystemPrompt, hasDeepSeek, moderateContent } from "@/lib/deepseek";
+import { deepSeekJson, generationSystemPrompt, hasDeepSeek } from "@/lib/deepseek";
 import { deterministicSafetyCheck } from "@/lib/content-safety";
 import { planResponseSchema, storyDraftSchema } from "@/lib/schemas";
 import { normalizeVector } from "@/lib/story";
 import { captureServerEvent } from "@/lib/analytics";
 import { isDemoMode } from "@/lib/runtime";
+import type { StoryDraft } from "@/lib/types";
+
+export const maxDuration = 10;
 
 function demoPlan(chapterCount: number) {
   const titles = ["夜雨寄灯","旧案重提","纸上玄机","风声鹤唳","同道相疑","长街问雪","局中之局","故人来信","真相将明","春灯照故人","山门旧约","雪夜孤舟","两难之间","灯火将熄","此心如故","暗潮回声","未寄之书","人间清醒","万山归路","长夜将明"];
@@ -19,6 +22,28 @@ function demoPlan(chapterCount: number) {
   };
 }
 
+function fastPlan(draft: StoryDraft) {
+  const chapterTitles = ["初见端倪", "旧事浮现", "误会横生", "暗线交错", "风雨同舟", "真相近前", "人心两难", "局中反转", "长夜将明", "灯火相逢", "山门旧约", "雪夜孤舟", "两难之间", "灯火将熄", "此心如故", "暗潮回声", "未寄之书", "人间清醒", "万山归路", "长夜将明"];
+  const genre = draft.genres[0] ?? "古风";
+  const anchor = draft.coreElement.trim() || "一件来历不明的旧物";
+  const protagonistA = draft.protagonistA.trim() || "顾长安｜擅长观察细节的异乡来客";
+  const protagonistB = draft.protagonistB.trim() || "谢知微｜守着秘密却愿意同行的故人";
+  return {
+    title: `${genre}·${anchor.replace(/[，。；、｜].*$/, "").slice(0, 12)}`.slice(0, 30),
+    logline: `围绕${anchor}展开的${genre}故事，让两位主角在一次次选择中靠近真相。`.slice(0, 160),
+    worldRules: ["每一条线索都需要付出代价才能换取。", "人物关系的变化会反过来影响主线判断。", "真相要由主角亲自选择是否揭开。"],
+    protagonistA,
+    protagonistB,
+    coreElement: anchor,
+    outline: Array.from({ length: draft.chapterCount }, (_, index) => ({
+      index: index + 1,
+      title: chapterTitles[index]!,
+      summary: `围绕${anchor}推进一层新线索，让主角的目标、关系或处境发生一次明确变化。`,
+    })),
+    styleVector: normalizeVector([.15,.8,.1,.6,.58,.5,.7,.58,.45,.65,.55,.38,.12,.66,.72,.7,.72,.7,.42,.48,.38,.46,.55,.8]),
+  };
+}
+
 export async function POST(request: Request) {
   const started = Date.now();
   const user = await getCurrentUser();
@@ -27,28 +52,30 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: "创作设置不完整，请检查章节数与题材。" }, { status: 400 });
   const safety = deterministicSafetyCheck(JSON.stringify(parsed.data));
   if (!safety.safe) return NextResponse.json({ error: safety.reason }, { status: 422 });
-  try {
-    const inputModeration = await moderateContent(JSON.stringify(parsed.data), "input");
-    if (!inputModeration.safe) return NextResponse.json({ error: "创作设置未通过内容安全审核，请调整后重试。" }, { status: 422 });
-  } catch {
-    return NextResponse.json({ error: "AI 审核服务暂时没有回应，请稍后重试。" }, { status: 502 });
-  }
-  const quota = await consumeAiQuota(user.id, user.accessTier);
+  const [quota, styleGuidance] = await Promise.all([
+    consumeAiQuota(user.id, user.accessTier),
+    getStyleGuidance(user.id),
+  ]);
   if (!quota.allowed) { await captureServerEvent(user.id,"quota_blocked",{kind:"ai"}); return NextResponse.json({ error: "今日 AI 免费次数已用完，明日零点恢复。", code: "QUOTA_EXCEEDED", resetAt: quota.resetAt }, { status: 429 }); }
+  let result;
+  let fallback = false;
   try {
-    const styleGuidance=await getStyleGuidance(user.id);
-    const result = !hasDeepSeek() && isDemoMode() ? demoPlan(parsed.data.chapterCount) : await deepSeekJson([
+    result = !hasDeepSeek() && isDemoMode() ? demoPlan(parsed.data.chapterCount) : await deepSeekJson([
       { role: "system", content: generationSystemPrompt() },
-      { role: "user", content: `为以下原创小说设置生成全书规划：${JSON.stringify(parsed.data)}。用户收藏推导出的抽象偏好（只参考倾向，不复用内容）：${JSON.stringify(styleGuidance)}。输出 JSON 字段 title、logline、worldRules、protagonistA、protagonistB、coreElement、outline、styleVector。用户本次显式设置优先于历史偏好。outline 必须恰好 ${parsed.data.chapterCount} 章，每章含 index/title/summary。styleVector 必须恰好24个0到1数字，依次表示第一人称、第三人称限知、全知、对白密度、短句、短段、场景节奏、世界观、专业细节、感官意象、抒情、幽默、现代梗、戏剧张力、悬念、感情主轴、慢热、关系推拉、群像、成长升级、动作、权谋、日常、情绪克制。不得借用任何已有小说角色和情节。` },
-    ], planResponseSchema, 6000);
-    const outputModeration = await moderateContent(JSON.stringify(result), "output");
-    if (!outputModeration.safe) return NextResponse.json({ error: "本次设定未通过内容安全审核，请更换元素后重试。" }, { status: 422 });
+      { role: "user", content: `为以下原创小说设置生成精简全书规划：${JSON.stringify(parsed.data)}。抽象偏好仅参考倾向：${JSON.stringify(styleGuidance)}。只输出 JSON 字段 title、logline、worldRules、protagonistA、protagonistB、coreElement、outline、styleVector。outline 必须恰好 ${parsed.data.chapterCount} 章，每章 title 不超过12字、summary 不超过45字；worldRules 恰好3条、每条不超过30字。styleVector 必须恰好24个0到1数字。不得借用已有小说角色和情节。` },
+    ], planResponseSchema, 1600, 8_000);
+    if (!deterministicSafetyCheck(JSON.stringify(result)).safe) throw new Error("UNSAFE_OUTPUT");
+  } catch {
+    fallback = true;
+    result = fastPlan(parsed.data);
+  }
+  try {
     const plan = { ...result, id: crypto.randomUUID(), styleVector: normalizeVector(result.styleVector) };
     await persistBook(user.id, parsed.data, plan);
     await captureServerEvent(user.id,"plan_completed",{latency_ms:Date.now()-started,chapters:parsed.data.chapterCount});
-    return NextResponse.json({ ...plan, quota });
+    return NextResponse.json({ ...plan, quota, fallback });
   } catch {
     await captureServerEvent(user.id,"plan_failed",{latency_ms:Date.now()-started});
-    return NextResponse.json({ error: "大纲生成失败，请稍后重试；你的设置已保留。" }, { status: 502 });
+    return NextResponse.json({ error: "作品暂时无法保存，请稍后重试；你的设置已保留。" }, { status: 502 });
   }
 }

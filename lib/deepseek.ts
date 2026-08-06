@@ -33,19 +33,20 @@ async function request(messages: Message[], options?: { json?: boolean; signal?:
   return response;
 }
 
-export async function deepSeekJson<T>(messages: Message[], schema: z.ZodType<T>, maxTokens = 4096): Promise<T> {
+export async function deepSeekJson<T>(messages: Message[], schema: z.ZodType<T>, maxTokens = 4096, timeoutMs = 75_000): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 75_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     let lastError: unknown;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const attempts = timeoutMs <= 10_000 ? 1 : 2;
+    for (let attempt = 0; attempt < attempts; attempt++) {
       try {
         const response = await request(messages, { json: true, signal: controller.signal, maxTokens });
         const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
         const content = body.choices?.[0]?.message?.content;
         if (!content) throw new Error("EMPTY_MODEL_RESPONSE");
         return schema.parse(JSON.parse(content.replace(/^```json\s*|\s*```$/g, "")));
-      } catch (error) { lastError = error; if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 450)); }
+      } catch (error) { lastError = error; if (attempt === 0 && attempts > 1) await new Promise((resolve) => setTimeout(resolve, 450)); }
     }
     throw lastError;
   } finally { clearTimeout(timer); }

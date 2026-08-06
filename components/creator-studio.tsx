@@ -12,6 +12,15 @@ import { captureProductEvent } from "@/lib/client-analytics";
 type SuggestField = "protagonistA" | "protagonistB" | "coreElement";
 type Quota = { limit: number | null; used: number; remaining: number | null; resetAt: string | null };
 
+async function readApiPayload<T extends { error?: string }>(response: Response): Promise<T> {
+  const raw = await response.text();
+  try { return JSON.parse(raw) as T; }
+  catch {
+    if (response.status === 504 || response.status === 408) throw new Error("AI 生成等待过久，请稍后重试；你的设定不会丢失。");
+    throw new Error(response.ok ? "AI 服务返回了异常内容，请稍后重试。" : `服务暂时不可用（${response.status}），请稍后重试。`);
+  }
+}
+
 function PreferenceBlock({ mark, title, hint, children }: { mark: string; title: string; hint: string; children: React.ReactNode }) {
   return <section className="preference-block"><header><span aria-hidden="true">{mark}</span><div><h2>{title}</h2><p>{hint}</p></div></header>{children}</section>;
 }
@@ -107,7 +116,7 @@ export function CreatorStudio() {
     setSuggesting(field); setError("");
     try {
       const response = await fetch("/api/ai/suggest", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ field, draft }) });
-      const result = await response.json(); if (!response.ok) throw new Error(result.error ?? "暂时无法生成建议");
+      const result = await readApiPayload<{ value: string; error?: string }>(response); if (!response.ok) throw new Error(result.error ?? "暂时无法生成建议");
       setDraft((current) => ({ ...current, [field]: result.value })); captureProductEvent("ai_field_completed", { field, quota_kind: "unlimited_assist" });
     } catch (cause) { setError(cause instanceof Error ? cause.message : "暂时无法生成建议"); }
     finally { setSuggesting(null); }
@@ -118,7 +127,7 @@ export function CreatorStudio() {
     const localDraft = createRandomDraft(() => crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32); setDraft(localDraft);
     try {
       const response = await fetch("/api/ai/randomize", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ draft: localDraft }) });
-      const result = await response.json(); if (!response.ok) throw new Error(result.error ?? "抽签未成，请稍后再试");
+      const result = await readApiPayload<{ protagonistA: string; protagonistB: string; coreElement: string; error?: string }>(response); if (!response.ok) throw new Error(result.error ?? "抽签未成，请稍后再试");
       setDraft((current) => ({ ...current, protagonistA: result.protagonistA, protagonistB: result.protagonistB, coreElement: result.coreElement })); window.dispatchEvent(new Event("moxi-quota-changed")); captureProductEvent("random_completed", { chapters: localDraft.chapterCount, length: localDraft.lengthMode });
     } catch (cause) { setError(cause instanceof Error ? cause.message : "抽签未成，请稍后再试"); }
     finally { setRandomizing(false); }
@@ -134,7 +143,7 @@ export function CreatorStudio() {
     captureProductEvent("plan_started", { chapters: draft.chapterCount, length: draft.lengthMode, genre_count: draft.genres.length });
     try {
       const response = await fetch("/api/books/plan", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(draft) });
-      const plan = await response.json() as BookPlan & { error?: string }; if (!response.ok) throw new Error(plan.error ?? "未能生成故事大纲");
+      const plan = await readApiPayload<BookPlan & { error?: string }>(response); if (!response.ok) throw new Error(plan.error ?? "未能生成故事大纲");
       window.localStorage.setItem(`moxi-plan-${plan.id}`, JSON.stringify({ plan, draft })); window.dispatchEvent(new Event("moxi-quota-changed")); router.push(`/library?book=${plan.id}&generate=1`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "未能生成故事大纲"); setGenerating(false); }
   }
