@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CHAPTER_COUNTS, DYNAMICS, ENDINGS, GENRES, PERSPECTIVES, RELATIONSHIPS, TONES } from "@/lib/constants";
-import { blendPreference, createRandomDraft, estimateWords, normalizeChapterCount, normalizeVector } from "@/lib/story";
+import { blendPreference, createRandomDraft, estimateWords, normalizeChapterCount, normalizeVector, sanitizeStoryDraft } from "@/lib/story";
 
 describe("chapter count regression", () => {
   it("exposes exactly 5/10/15/20", () => expect(CHAPTER_COUNTS).toEqual([5,10,15,20]));
@@ -24,6 +24,13 @@ describe("chapter count regression", () => {
     expect(RELATIONSHIPS.length).toBeGreaterThanOrEqual(8);
     expect(DYNAMICS.length).toBeGreaterThanOrEqual(12);
     expect(TONES.length).toBeGreaterThanOrEqual(8);
+  });
+  it("repairs stale browser drafts before they reach the creator API", () => {
+    const draft = sanitizeStoryDraft({ genres: [], dynamics: [], chapterCount: 99, customElements: Array(9).fill("旧设定") });
+    expect(draft.genres).toEqual(["悬疑刑侦"]);
+    expect(draft.dynamics).toEqual(["悬疑烧脑"]);
+    expect(draft.chapterCount).toBe(10);
+    expect(draft.customElements).toHaveLength(6);
   });
 });
 

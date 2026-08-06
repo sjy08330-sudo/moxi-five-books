@@ -12,11 +12,26 @@ const DEMO_TEXT = `雨丝斜斜地穿过青瓦，夜色浓得化不开。\n\n城
 function sse(data: object) { return `data: ${JSON.stringify(data)}\n\n`; }
 
 function fallbackChapter(input: Record<string, unknown>, chapterIndex: number) {
-  const title = typeof input.title === "string" ? input.title : "这卷故事";
-  const chapter = (input.chapter ?? {}) as { title?: string; summary?: string };
-  const chapterTitle = chapter.title ?? `第${chapterIndex}章`;
-  const summary = chapter.summary ?? "新的线索将人物推向更难的选择。";
-  return `夜色落在${title}的边缘，${chapterTitle}的开端并不喧闹。\n\n${summary}。主角没有急着给出答案，而是先从一处看似寻常的细节里察觉到不对：有人比他们更早知道这件事，也有人正在等待他们踏出下一步。\n\n风从长街尽头穿过，带来旧物上未散的气息。两人各自藏着一句没有说出口的话，却在同一刻明白，眼前的路已经不能回头。\n\n“先去看看。”其中一人低声道。另一人没有反驳，只把那份线索收好。远处灯火微微摇晃，像是为下一场相遇留下了一个尚未揭开的钩子。`;
+  const book = (input.book && typeof input.book === "object" ? input.book : input) as Record<string, unknown>;
+  const listed = Array.isArray(input.chapters) ? input.chapters : [];
+  const stored = listed.find((item) => item && typeof item === "object" && Number((item as Record<string, unknown>).chapter_index) === chapterIndex) as Record<string, unknown> | undefined;
+  const requested = (input.chapter ?? {}) as Record<string, unknown>;
+  const chapterTitle = String(stored?.title ?? requested.title ?? `第${chapterIndex}章`);
+  const summary = String(stored?.summary ?? requested.summary ?? "这一章会让人物的目标与关系发生变化。");
+  const core = String(book.core_element ?? input.coreElement ?? "这条线索").slice(0, 42);
+  const name = (value: unknown, fallback: string) => String(value ?? fallback).split(/[｜，,。；;\s]/)[0]?.slice(0, 8) || fallback;
+  const a = name(book.protagonist_a ?? input.protagonistA, "主角甲");
+  const b = name(book.protagonist_b ?? input.protagonistB, "主角乙");
+  const scenes = ["清晨的训练馆", "雨后的旧街", "熄灯前的档案室", "散场后的看台", "无人值守的车站", "临时封锁的走廊", "风声最急的夜里", "人群散尽的大厅", "回到原点的门前", "黎明前的屋顶"];
+  const evidence = ["被折起的记录", "一段被删改的影像", "来历不明的号码", "反复出现的时间", "不合常理的签名", "一张没有寄出的便条", "被人替换过的名单", "一句前后矛盾的证词", "暗处留下的脚印", "一份刻意缺页的档案"];
+  const scene = scenes[(chapterIndex - 1) % scenes.length]!;
+  const clue = evidence[(chapterIndex * 3 - 1) % evidence.length]!;
+  const turn = chapterIndex % 3 === 1
+    ? `${a}选择把${clue}交给${b}，却发现对方早已知道其中一部分。`
+    : chapterIndex % 3 === 2
+      ? `${b}提出一个看似合理的解释，${a}却从细节里听出了刻意回避。`
+      : `两人不得不分头行动；等再次碰面时，谁也无法确认对方带回的是答案还是陷阱。`;
+  return `${scene}里，${a}把目光停在${clue}上。它和${core}之间本不该有联系，却偏偏在${chapterTitle}这一刻被重新摆到眼前。\n\n${summary} ${turn}\n\n${a}没有立刻追问，只把能确认的细节逐一记下：出现的时间、离开的方向、以及那句被人轻轻带过的话。${b}站在一旁，先是沉默，随后指出了一个更麻烦的事实——他们以为在追查线索，线索也可能正在挑选他们。\n\n等两人离开${scene}时，原本无关紧要的${clue}已经变成下一步唯一的入口。远处传来新的动静，逼得他们必须立刻作出选择。`;
 }
 
 export async function POST(request: Request, context: { params: Promise<{ id: string; chapter: string }> }) {
@@ -46,12 +61,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         } else {
           const generationContext = databaseContext ?? input;
           const providerController = new AbortController();
-          const providerTimer = setTimeout(() => providerController.abort(), 5_000);
+          const providerTimer = setTimeout(() => providerController.abort(), 8_100);
           try {
             const upstream = await deepSeekStream([
               { role: "system", content: generationSystemPrompt() },
-              { role: "user", content: `续写原创小说第${chapterIndex}章。上下文：${JSON.stringify(generationContext)}。严格遵守人物与大纲，写900至1200个汉字，完成一个清晰场景并在结尾留下自然钩子。只输出正文，不要标题、解释或Markdown。` },
-            ], providerController.signal, 1200);
+              { role: "user", content: `续写原创小说第${chapterIndex}章。上下文：${JSON.stringify(generationContext)}。本章必须围绕当前章节标题与摘要推进，和已完成章节在场景、冲突、线索、开头句式上明显不同；不要复述前章。写700至900个汉字，完成一个具体场景、发生一次不可逆变化，并以自然钩子收束。只输出正文，不要标题、解释或Markdown。` },
+            ], providerController.signal, 1000);
             if (!upstream.body) throw new Error("EMPTY_STREAM");
             const reader = upstream.body.getReader(); const decoder = new TextDecoder(); let buffer = "";
             while (true) {
@@ -65,12 +80,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             }
           } catch {
             if (!complete.trim()) {
-              complete = fallbackChapter(input, chapterIndex);
+              complete = fallbackChapter(generationContext as Record<string, unknown>, chapterIndex);
               for (const piece of complete.match(/[\s\S]{1,72}/g) ?? []) send({ type: "delta", delta: piece });
             }
           } finally { clearTimeout(providerTimer); }
           if (!complete.trim()) {
-            complete = fallbackChapter(input, chapterIndex);
+            complete = fallbackChapter(generationContext as Record<string, unknown>, chapterIndex);
             for (const piece of complete.match(/[\s\S]{1,72}/g) ?? []) send({ type: "delta", delta: piece });
           }
         }

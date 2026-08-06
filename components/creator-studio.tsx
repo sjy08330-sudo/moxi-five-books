@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AppShell } from "./app-shell";
 import { FeatherIcon, PlusIcon, SparkleIcon } from "./icons";
 import { CHAPTER_COUNTS, DEFAULT_DRAFT, DYNAMICS, ENDINGS, FONT_OPTIONS, GENRES, LENGTH_CONFIG, PERSPECTIVES, RELATIONSHIPS, TONES } from "@/lib/constants";
-import { createRandomDraft, estimateWords, formatChineseCount, normalizeChapterCount } from "@/lib/story";
+import { createRandomDraft, estimateWords, formatChineseCount, sanitizeStoryDraft } from "@/lib/story";
 import type { BookPlan, FontChoice, LengthMode, StoryDraft } from "@/lib/types";
 import { captureProductEvent } from "@/lib/client-analytics";
 
@@ -29,11 +29,11 @@ function ChoiceGrid({ options, selected, onSelect, className = "" }: { options: 
   return <div className={`option-grid rich-option-grid ${className}`}>{options.map((option) => <button type="button" key={option} className={selected.includes(option) ? "selected" : ""} aria-pressed={selected.includes(option)} onClick={() => onSelect(option)}>{option}</button>)}</div>;
 }
 
-function FieldWithAI({ label, field, value, placeholder, onChange, onSuggest, loading }: {
+function FieldWithAI({ label, field, value, placeholder, onChange, onSuggest, loading, locked }: {
   label: string; field: SuggestField; value: string; placeholder: string;
-  onChange: (value: string) => void; onSuggest: (field: SuggestField) => void; loading: boolean;
+  onChange: (value: string) => void; onSuggest: (field: SuggestField) => void; loading: boolean; locked: boolean;
 }) {
-  return <div className="ai-field-row"><label htmlFor={field}>{label}</label><input id={field} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} maxLength={120}/><button type="button" className="ai-button" onClick={() => onSuggest(field)} disabled={loading}><SparkleIcon size={16}/>{loading ? "落墨中" : "AI 生成"}</button></div>;
+  return <div className="ai-field-row"><label htmlFor={field}>{label}</label><input id={field} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} maxLength={120}/><button type="button" className="ai-button" onClick={() => onSuggest(field)} disabled={loading || locked} aria-busy={loading}><SparkleIcon size={16}/>{loading ? "落墨中…" : locked ? "请稍候" : "AI 生成"}</button></div>;
 }
 
 function UnlockPanel() {
@@ -89,7 +89,7 @@ export function CreatorStudio() {
       if (!saved) return;
       try {
         const parsed = JSON.parse(saved) as Partial<StoryDraft>;
-        setDraft({ ...DEFAULT_DRAFT, ...parsed, chapterCount: normalizeChapterCount(parsed.chapterCount) });
+        setDraft(sanitizeStoryDraft(parsed));
       } catch { window.localStorage.removeItem("moxi-draft-v2"); }
     }, 0);
     return () => window.clearTimeout(timer);
@@ -113,6 +113,7 @@ export function CreatorStudio() {
   }
 
   async function suggest(field: SuggestField) {
+    if (suggesting) return;
     setSuggesting(field); setError("");
     try {
       const response = await fetch("/api/ai/suggest", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ field, draft }) });
@@ -135,16 +136,18 @@ export function CreatorStudio() {
 
   function addCustomElement() {
     const value = customElement.trim(); if (!value) return;
-    setDraft((current) => ({ ...current, customElements: [...new Set([...current.customElements, value])].slice(0, 8) })); setCustomElement("");
+    setDraft((current) => ({ ...current, customElements: [...new Set([...current.customElements, value])].slice(0, 6) })); setCustomElement("");
   }
 
   async function beginWriting() {
+    const cleanDraft = sanitizeStoryDraft(draft);
+    setDraft(cleanDraft);
     setGenerating(true); setError("");
-    captureProductEvent("plan_started", { chapters: draft.chapterCount, length: draft.lengthMode, genre_count: draft.genres.length });
+    captureProductEvent("plan_started", { chapters: cleanDraft.chapterCount, length: cleanDraft.lengthMode, genre_count: cleanDraft.genres.length });
     try {
-      const response = await fetch("/api/books/plan", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(draft) });
+      const response = await fetch("/api/books/plan", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(cleanDraft) });
       const plan = await readApiPayload<BookPlan & { error?: string }>(response); if (!response.ok) throw new Error(plan.error ?? "未能生成故事大纲");
-      window.localStorage.setItem(`moxi-plan-${plan.id}`, JSON.stringify({ plan, draft })); window.dispatchEvent(new Event("moxi-quota-changed")); router.push(`/library?book=${plan.id}&generate=1`);
+      window.localStorage.setItem(`moxi-plan-${plan.id}`, JSON.stringify({ plan, draft: cleanDraft })); window.dispatchEvent(new Event("moxi-quota-changed")); router.push(`/library?book=${plan.id}&generate=1`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "未能生成故事大纲"); setGenerating(false); }
   }
 
@@ -157,9 +160,9 @@ export function CreatorStudio() {
         <PreferenceBlock mark="叁" title="人物关系" hint="最多三项，让关系推动情节"><ChoiceGrid options={DYNAMICS} selected={draft.dynamics} onSelect={(value) => toggleMulti("dynamics", value, 3)}/></PreferenceBlock>
         <PreferenceBlock mark="肆" title="故事基调" hint="单选，决定整卷的呼吸"><ChoiceGrid options={TONES} selected={[draft.tone]} onSelect={(tone) => setDraft((current) => ({ ...current, tone }))}/></PreferenceBlock>
         <PreferenceBlock mark="伍" title="主角与核心" hint="可以自己写，也可以交给 AI 拟名"><div className="ai-fields">
-          <FieldWithAI label="主角甲" field="protagonistA" value={draft.protagonistA} placeholder="姓名、身份与性格" onChange={(value) => setDraft((current) => ({ ...current, protagonistA: value }))} onSuggest={suggest} loading={suggesting === "protagonistA"}/>
-          <FieldWithAI label="主角乙" field="protagonistB" value={draft.protagonistB} placeholder="姓名、身份与性格（可留空）" onChange={(value) => setDraft((current) => ({ ...current, protagonistB: value }))} onSuggest={suggest} loading={suggesting === "protagonistB"}/>
-          <FieldWithAI label="核心元素" field="coreElement" value={draft.coreElement} placeholder="信物、诅咒、组织或谜团" onChange={(value) => setDraft((current) => ({ ...current, coreElement: value }))} onSuggest={suggest} loading={suggesting === "coreElement"}/>
+          <FieldWithAI label="主角甲" field="protagonistA" value={draft.protagonistA} placeholder="姓名、身份与性格" onChange={(value) => setDraft((current) => ({ ...current, protagonistA: value }))} onSuggest={suggest} loading={suggesting === "protagonistA"} locked={suggesting !== null && suggesting !== "protagonistA"}/>
+          <FieldWithAI label="主角乙" field="protagonistB" value={draft.protagonistB} placeholder="姓名、身份与性格（可留空）" onChange={(value) => setDraft((current) => ({ ...current, protagonistB: value }))} onSuggest={suggest} loading={suggesting === "protagonistB"} locked={suggesting !== null && suggesting !== "protagonistB"}/>
+          <FieldWithAI label="核心元素" field="coreElement" value={draft.coreElement} placeholder="信物、诅咒、组织或谜团" onChange={(value) => setDraft((current) => ({ ...current, coreElement: value }))} onSuggest={suggest} loading={suggesting === "coreElement"} locked={suggesting !== null && suggesting !== "coreElement"}/>
           <p className="assist-quota-note">AI 拟名与核心元素不限次，不消耗正文生成额度。</p>
         </div><div className="custom-row"><label htmlFor="customElement">其他元素</label><div><input id="customElement" value={customElement} onChange={(event) => setCustomElement(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCustomElement(); } }} placeholder="时间背景、地域风貌、世界规则…"/><button type="button" onClick={addCustomElement}><PlusIcon size={16}/>添加</button></div></div>{draft.customElements.length ? <div className="element-list">{draft.customElements.map((element) => <button key={element} type="button" onClick={() => setDraft((current) => ({ ...current, customElements: current.customElements.filter((item) => item !== element) }))}>{element}<span>×</span></button>)}</div> : null}</PreferenceBlock>
       </div>

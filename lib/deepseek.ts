@@ -18,8 +18,11 @@ async function request(messages: Message[], options?: { json?: boolean; signal?:
     body: JSON.stringify({
       model: process.env.DEEPSEEK_MODEL ?? DEFAULT_MODEL,
       messages,
-      temperature: 0.82,
-      top_p: 0.92,
+      // V4 thinks by default. For interactive naming, outlining, and prose
+      // requests, a quick non-thinking response is essential on serverless.
+      thinking: { type: "disabled" },
+      temperature: 0.86,
+      top_p: 0.94,
       max_tokens: options?.maxTokens ?? 4096,
       stream: options?.stream ?? false,
       response_format: options?.json ? { type: "json_object" } : undefined,

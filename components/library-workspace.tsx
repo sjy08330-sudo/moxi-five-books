@@ -9,13 +9,13 @@ import type { BookPlan, Chapter, FontChoice, LibraryBook, StoryDraft } from "@/l
 import { captureProductEvent } from "@/lib/client-analytics";
 
 function makeChapters(book: LibraryBook, plan?: BookPlan): Chapter[] {
-  const names = plan?.outline.map((item) => item.title) ?? [];
+  const outline = plan?.outline ?? [];
   return Array.from({ length: book.totalChapters }, (_, index) => ({
     id: `${book.id}-${index + 1}`,
     index: index + 1,
-    title: names[index] ?? `第${index + 1}章`,
+    title: outline[index]?.title ?? `第${index + 1}章`,
     content: "",
-    summary: "",
+    summary: outline[index]?.summary ?? "",
     status: "pending",
   }));
 }
@@ -188,7 +188,7 @@ export function LibraryWorkspace() {
           <header className="reader-title"><div><h2>{activeBook.title}</h2><span>{activeBook.genres.join(" · ")} · {activeBook.relationship}</span></div><div><button type="button" className={`heart-button ${activeBook.favorite ? "favorite" : ""}`} onClick={toggleFavorite} aria-label={activeBook.favorite ? "取消收藏" : "收藏作品"}><HeartIcon fill={activeBook.favorite ? "currentColor" : "none"}/></button><button type="button" className="continue-button" onClick={generateChapter} disabled={generating || activeBook.completedChapters >= activeBook.totalChapters}><FeatherIcon size={18}/>{generating ? "正在续写…" : "继续生成下一章"}</button></div></header>
           <div className="reader-toolbar"><span>字体</span>{(["song", "wenkai", "source-serif"] as FontChoice[]).map((font, index) => <button type="button" key={font} className={activeBook.font === font ? "selected" : ""} onClick={() => setFont(font)}>{["宋体", "霞鹜文楷", "思源宋体"][index]}</button>)}<span>字号</span><button type="button" onClick={() => setFontSize((size) => Math.max(14, size - 1))}>A−</button><button type="button" onClick={() => setFontSize((size) => Math.min(26, size + 1))}>A+</button><button type="button" onClick={() => setNight((value) => !value)}><MoonIcon size={16}/>夜间</button><div className="export-menu"><button type="button" onClick={() => exportBook("txt")}><DownloadIcon size={16}/>导出 TXT</button><button type="button" onClick={() => exportBook("md")}>MD</button></div></div>
           <div className="reader-body">
-            <aside className="chapter-list"><h3>章节目录</h3>{chapters.map((chapter) => <button type="button" key={chapter.id} onClick={() => setActiveChapter(chapter.index)} className={chapter.index === selectedChapter.index ? "selected" : ""} disabled={chapter.status === "pending"}><span>第{chapter.index}章</span><em>{chapter.title}</em><i>{chapter.status === "complete" ? "✓" : chapter.status === "generating" ? "墨" : chapter.status === "failed" ? "!" : "◇"}</i></button>)}<button type="button" className="outline-button" onClick={generateChapter} disabled={generating}><PlusIcon size={16}/>续写下一章</button></aside>
+            <aside className="chapter-list"><h3>章节目录 <small>悬停可阅梗概</small></h3>{chapters.map((chapter) => <button type="button" key={chapter.id} onClick={() => setActiveChapter(chapter.index)} className={chapter.index === selectedChapter.index ? "selected" : ""} disabled={chapter.status === "pending"} aria-describedby={`chapter-outline-${chapter.id}`}><span>第{chapter.index}章</span><em>{chapter.title}</em><i>{chapter.status === "complete" ? "✓" : chapter.status === "generating" ? "墨" : chapter.status === "failed" ? "!" : "◇"}</i><span id={`chapter-outline-${chapter.id}`} role="tooltip" className="chapter-outline">{chapter.summary || "本章尚待落笔。"}</span></button>)}<button type="button" className="outline-button" onClick={generateChapter} disabled={generating}><PlusIcon size={16}/>续写下一章</button></aside>
             <article className={`chapter-content font-${activeBook.font}`} style={{ fontSize }}><h3>第{selectedChapter.index}章　{selectedChapter.title}</h3>{selectedChapter.status === "generating" && !selectedChapter.content && <p className="ink-loading">墨迹正在纸上洇开……</p>}{(selectedChapter.content || "此章尚未落笔。").split("\n\n").map((paragraph, index) => <p key={index}>{paragraph}</p>)}</article>
           </div>
           <footer className="preference-footer"><div><h3>偏好印记 <small>收藏会更新 24 维风格向量，并影响下一次生成</small></h3><div>{preferenceCleared ? <span>尚未形成新的偏好</span> : activeBook.favorite ? [...activeBook.genres, activeBook.relationship, "已融入个性化向量"].map((tag) => <span key={tag}>{tag}</span>) : <span>点亮爱心后，系统才会学习这本书的风格倾向</span>}</div></div><button type="button" onClick={clearPersonalization} disabled={preferenceCleared}>{preferenceCleared?"已清除":"清除个性化偏好"}</button></footer>

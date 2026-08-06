@@ -1,9 +1,40 @@
 import { CHAPTER_COUNTS, DEFAULT_DRAFT, DYNAMICS, ENDINGS, GENRES, LENGTH_CONFIG, PERSPECTIVES, RELATIONSHIPS, TONES } from "./constants";
-import type { ChapterCount, LengthMode, StoryDraft } from "./types";
+import type { ChapterCount, FontChoice, LengthMode, StoryDraft } from "./types";
 
 export function normalizeChapterCount(value: unknown): ChapterCount {
   const numeric = Number(value);
   return CHAPTER_COUNTS.includes(numeric as ChapterCount) ? (numeric as ChapterCount) : 10;
+}
+
+function stringList(value: unknown, allowed: readonly string[], fallback: string[], limit: number) {
+  if (!Array.isArray(value)) return fallback;
+  const picked = value.filter((item): item is string => typeof item === "string" && allowed.includes(item)).slice(-limit);
+  return picked.length ? picked : fallback;
+}
+
+function boundedText(value: unknown, maximum: number) {
+  return typeof value === "string" ? value.trim().slice(0, maximum) : "";
+}
+
+/** Keeps older browser drafts compatible with the current creator form. */
+export function sanitizeStoryDraft(value: unknown): StoryDraft {
+  const source = value && typeof value === "object" ? value as Partial<StoryDraft> : {};
+  const relationships = stringList(source.relationships, RELATIONSHIPS, [...DEFAULT_DRAFT.relationships], 2);
+  return {
+    genres: stringList(source.genres, GENRES, [...DEFAULT_DRAFT.genres], 4),
+    relationships: relationships.includes("无CP") ? ["无CP"] : relationships,
+    dynamics: stringList(source.dynamics, DYNAMICS, [...DEFAULT_DRAFT.dynamics], 3),
+    tone: typeof source.tone === "string" && TONES.includes(source.tone as (typeof TONES)[number]) ? source.tone : DEFAULT_DRAFT.tone,
+    perspective: typeof source.perspective === "string" && PERSPECTIVES.includes(source.perspective as (typeof PERSPECTIVES)[number]) ? source.perspective : DEFAULT_DRAFT.perspective,
+    ending: typeof source.ending === "string" && ENDINGS.includes(source.ending as (typeof ENDINGS)[number]) ? source.ending : DEFAULT_DRAFT.ending,
+    protagonistA: boundedText(source.protagonistA, 120),
+    protagonistB: boundedText(source.protagonistB, 120),
+    coreElement: boundedText(source.coreElement, 160),
+    customElements: Array.isArray(source.customElements) ? source.customElements.map((item) => boundedText(item, 40)).filter(Boolean).slice(0, 6) : [],
+    lengthMode: ["short", "medium", "long", "serial"].includes(source.lengthMode as string) ? source.lengthMode as LengthMode : DEFAULT_DRAFT.lengthMode,
+    chapterCount: normalizeChapterCount(source.chapterCount),
+    font: ["song", "wenkai", "source-serif"].includes(source.font as string) ? source.font as FontChoice : DEFAULT_DRAFT.font,
+  };
 }
 
 export function estimateWords(lengthMode: LengthMode, chapterCount: ChapterCount) {

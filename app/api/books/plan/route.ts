@@ -4,7 +4,7 @@ import { consumeAiQuota, getStyleGuidance, persistBook } from "@/lib/db";
 import { deepSeekJson, generationSystemPrompt, hasDeepSeek } from "@/lib/deepseek";
 import { deterministicSafetyCheck } from "@/lib/content-safety";
 import { planResponseSchema, storyDraftSchema } from "@/lib/schemas";
-import { normalizeVector } from "@/lib/story";
+import { normalizeVector, sanitizeStoryDraft } from "@/lib/story";
 import { captureServerEvent } from "@/lib/analytics";
 import { isDemoMode } from "@/lib/runtime";
 import type { StoryDraft } from "@/lib/types";
@@ -22,25 +22,62 @@ function demoPlan(chapterCount: number) {
   };
 }
 
+function textSeed(value: string) {
+  return [...value].reduce((seed, char) => ((seed * 31) + char.codePointAt(0)!) >>> 0, 7);
+}
+
+function shortName(value: string, fallback: string) {
+  return (value.split(/[｜，,。；;\s]/)[0] || fallback).slice(0, 8);
+}
+
+/** A distinct, input-aware outline for the rare case that the provider is unavailable. */
 function fastPlan(draft: StoryDraft) {
-  const chapterTitles = ["初见端倪", "旧事浮现", "误会横生", "暗线交错", "风雨同舟", "真相近前", "人心两难", "局中反转", "长夜将明", "灯火相逢", "山门旧约", "雪夜孤舟", "两难之间", "灯火将熄", "此心如故", "暗潮回声", "未寄之书", "人间清醒", "万山归路", "长夜将明"];
   const genre = draft.genres[0] ?? "古风";
-  const anchor = draft.coreElement.trim() || "一件来历不明的旧物";
-  const protagonistA = draft.protagonistA.trim() || "顾长安｜擅长观察细节的异乡来客";
-  const protagonistB = draft.protagonistB.trim() || "谢知微｜守着秘密却愿意同行的故人";
+  const anchor = draft.coreElement.trim() || `${genre}中的失踪线索`;
+  const anchorTag = anchor.replace(/[，。；、｜].*$/, "").slice(0, 5) || "谜团";
+  const protagonistA = draft.protagonistA.trim() || "顾长安｜擅长观察细节的来客";
+  const protagonistB = draft.protagonistB.trim() || "谢知微｜守着秘密的同行者";
+  const a = shortName(protagonistA, "主角甲");
+  const b = shortName(protagonistB, "主角乙");
+  const relation = draft.relationships.filter((item) => item !== "无CP").join("、") || "同行关系";
+  const custom = draft.customElements[0] || `${genre}旧地`;
+  const beats = ["现身", "留痕", "试探", "失约", "对峙", "裂缝", "追踪", "换局", "守夜", "抉择", "回声", "迷航", "密约", "险渡", "证词", "暗门", "归处", "旧梦", "合局", "余波"];
+  const actions = [
+    `${a}在${custom}发现${anchorTag}的异常，决定暂不声张。`,
+    `${b}带来相反的证据，两人第一次对线索产生分歧。`,
+    `一名意外来客指出${anchorTag}曾被人刻意掩藏。`,
+    `${a}为求证冒险越界，却让${b}被卷入代价。`,
+    `两人借${relation}的默契设局，逼出一个关键反应。`,
+    `新证据推翻先前判断，${anchorTag}的来处愈发可疑。`,
+    `${b}独自追查留下破绽，${a}不得不改写原计划。`,
+    `敌手抢先一步，迫使两人以失去某物换取线索。`,
+    `沉默多时的证人开口，揭开一段被删去的往事。`,
+    `${a}与${b}必须决定是否公开${anchorTag}背后的真相。`,
+    `决定的余震扩散，旧盟友与新立场同时浮出水面。`,
+    `线索指向错误终点，两人踏入一场精心布置的误导。`,
+    `${b}交出一直隐瞒的部分记忆，关系被重新定义。`,
+    `危机逼近，${a}以一次冒险换来短暂主动权。`,
+    `被遗忘的记录补全拼图，真正的对手终于显影。`,
+    `两人回到故事起点，在同一地点看见不同答案。`,
+    `${anchorTag}的规则被破解，但新的代价随之出现。`,
+    `最后的误会消散，必须选择留下、离开或并肩前行。`,
+    `所有伏笔汇拢，双方在最不愿面对的处境中交锋。`,
+    `这一卷收束在新的承诺里，并为下一段故事留下入口。`,
+  ];
+  const seed = textSeed(`${genre}|${anchor}|${protagonistA}|${protagonistB}`);
   return {
-    title: `${genre}·${anchor.replace(/[，。；、｜].*$/, "").slice(0, 12)}`.slice(0, 30),
-    logline: `围绕${anchor}展开的${genre}故事，让两位主角在一次次选择中靠近真相。`.slice(0, 160),
-    worldRules: ["每一条线索都需要付出代价才能换取。", "人物关系的变化会反过来影响主线判断。", "真相要由主角亲自选择是否揭开。"],
+    title: `${anchorTag}·${genre}卷`.slice(0, 30),
+    logline: `${a}与${b}因${anchor}相遇，在${relation}与真相之间不断改写各自的选择。`.slice(0, 160),
+    worldRules: [`${anchorTag}每次出现都会留下新的代价。`, `${a}与${b}掌握的信息永远不能完全重合。`, `关于${anchorTag}的关键选择会改变两人的关系。`],
     protagonistA,
     protagonistB,
     coreElement: anchor,
     outline: Array.from({ length: draft.chapterCount }, (_, index) => ({
       index: index + 1,
-      title: chapterTitles[index]!,
-      summary: `围绕${anchor}推进一层新线索，让主角的目标、关系或处境发生一次明确变化。`,
+      title: `${anchorTag}${beats[index]!}`.slice(0, 12),
+      summary: actions[index]!,
     })),
-    styleVector: normalizeVector([.15,.8,.1,.6,.58,.5,.7,.58,.45,.65,.55,.38,.12,.66,.72,.7,.72,.7,.42,.48,.38,.46,.55,.8]),
+    styleVector: normalizeVector(Array.from({ length: 24 }, (_, index) => .18 + ((seed + index * 37) % 71) / 100)),
   };
 }
 
@@ -48,7 +85,8 @@ export async function POST(request: Request) {
   const started = Date.now();
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "请先登录后开始创作。" }, { status: 401 });
-  const parsed = storyDraftSchema.safeParse(await request.json());
+  const payload = await request.json().catch(() => null);
+  const parsed = storyDraftSchema.safeParse(sanitizeStoryDraft(payload));
   if (!parsed.success) return NextResponse.json({ error: "创作设置不完整，请检查章节数与题材。" }, { status: 400 });
   const safety = deterministicSafetyCheck(JSON.stringify(parsed.data));
   if (!safety.safe) return NextResponse.json({ error: safety.reason }, { status: 422 });
@@ -63,7 +101,7 @@ export async function POST(request: Request) {
     result = !hasDeepSeek() && isDemoMode() ? demoPlan(parsed.data.chapterCount) : await deepSeekJson([
       { role: "system", content: generationSystemPrompt() },
       { role: "user", content: `为以下原创小说设置生成精简全书规划：${JSON.stringify(parsed.data)}。抽象偏好仅参考倾向：${JSON.stringify(styleGuidance)}。只输出 JSON 字段 title、logline、worldRules、protagonistA、protagonistB、coreElement、outline、styleVector。outline 必须恰好 ${parsed.data.chapterCount} 章，每章 title 不超过12字、summary 不超过45字；worldRules 恰好3条、每条不超过30字。styleVector 必须恰好24个0到1数字。不得借用已有小说角色和情节。` },
-    ], planResponseSchema, 1600, 8_000);
+    ], planResponseSchema, 900, 9_200);
     if (!deterministicSafetyCheck(JSON.stringify(result)).safe) throw new Error("UNSAFE_OUTPUT");
   } catch {
     fallback = true;
