@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { CHAPTER_COUNTS, GENRES, TONES } from "./constants";
 
+const textField = (maximum: number) => z.union([z.string(), z.record(z.string(), z.unknown())]).optional().default("").transform((value) => {
+  if (typeof value === "string") return value;
+  return Object.values(value).filter((item): item is string => typeof item === "string").join("｜");
+}).pipe(z.string().max(maximum));
+
 export const storyDraftSchema = z.object({
   genres: z.array(z.string().min(1).max(20)).min(1).max(4),
   relationships: z.array(z.string().min(1).max(20)).min(1).max(2).default(["无CP"]),
@@ -24,13 +29,13 @@ export const suggestSchema = z.object({ field: z.enum(["protagonistA", "protagon
 export const favoriteSchema = z.object({ favorite: z.boolean() });
 
 export const planResponseSchema = z.object({
-  title: z.string().min(1).max(30),
-  logline: z.string().min(1).max(160),
-  worldRules: z.array(z.string().min(1).max(160)).min(2).max(8),
-  protagonistA: z.string().min(1).max(120),
-  protagonistB: z.string().min(1).max(120),
-  coreElement: z.string().min(1).max(160),
-  outline: z.array(z.object({ index: z.number().int().positive(), title: z.string().min(1).max(30), summary: z.string().min(1).max(220) })),
+  title: textField(30),
+  logline: textField(160),
+  worldRules: z.array(textField(160)).min(1).max(8),
+  protagonistA: textField(120),
+  protagonistB: textField(120),
+  coreElement: textField(160),
+  outline: z.array(z.object({ index: z.number().int().positive().optional(), title: textField(30), summary: textField(220) })).min(1),
   styleVector: z.array(z.number().min(0).max(1)).length(24),
 });
 

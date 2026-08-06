@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CHAPTER_COUNTS, DYNAMICS, ENDINGS, GENRES, PERSPECTIVES, RELATIONSHIPS, TONES } from "@/lib/constants";
 import { blendPreference, createRandomDraft, estimateWords, normalizeChapterCount, normalizeVector, sanitizeStoryDraft } from "@/lib/story";
+import { planResponseSchema } from "@/lib/schemas";
 
 describe("chapter count regression", () => {
   it("exposes exactly 5/10/15/20", () => expect(CHAPTER_COUNTS).toEqual([5,10,15,20]));
@@ -31,6 +32,15 @@ describe("chapter count regression", () => {
     expect(draft.dynamics).toEqual(["悬疑烧脑"]);
     expect(draft.chapterCount).toBe(10);
     expect(draft.customElements).toHaveLength(6);
+  });
+  it("accepts a model's structured character card instead of discarding its outline", () => {
+    const plan = planResponseSchema.parse({
+      title: "暗河回声", logline: "一桩旧案逼两人重返暗河。", worldRules: ["线索有代价"],
+      protagonistA: { name: "陆沉舟", identity: "刑警" }, protagonistB: { name: "谢知微", identity: "记者" }, coreElement: { name: "数字符号" },
+      outline: [{ title: "暗河浮尸", summary: "一具浮尸带来旧案编号。" }], styleVector: Array(24).fill(0.5),
+    });
+    expect(plan.protagonistA).toContain("陆沉舟");
+    expect(plan.coreElement).toBe("数字符号");
   });
 });
 

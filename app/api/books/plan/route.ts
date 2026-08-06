@@ -8,6 +8,7 @@ import { normalizeVector, sanitizeStoryDraft } from "@/lib/story";
 import { captureServerEvent } from "@/lib/analytics";
 import { isDemoMode } from "@/lib/runtime";
 import type { StoryDraft } from "@/lib/types";
+import type { z } from "zod";
 
 export const maxDuration = 10;
 
@@ -33,8 +34,8 @@ function shortName(value: string, fallback: string) {
 /** A distinct, input-aware outline for the rare case that the provider is unavailable. */
 function fastPlan(draft: StoryDraft) {
   const genre = draft.genres[0] ?? "古风";
-  const anchor = draft.coreElement.trim() || `${genre}中的失踪线索`;
-  const anchorTag = anchor.replace(/[，。；、｜].*$/, "").slice(0, 5) || "谜团";
+  const anchor = draft.coreElement.trim() || "失踪线索";
+  const anchorTag = anchor.replace(/[，。；、｜].*$/, "").slice(-5) || "谜团";
   const protagonistA = draft.protagonistA.trim() || "顾长安｜擅长观察细节的来客";
   const protagonistB = draft.protagonistB.trim() || "谢知微｜守着秘密的同行者";
   const a = shortName(protagonistA, "主角甲");
@@ -81,6 +82,42 @@ function fastPlan(draft: StoryDraft) {
   };
 }
 
+function conciseChapterTitle(value: string, genre: string, fallback: string) {
+  const title = value
+    .replace(/第\s*\d+\s*章/g, "")
+    .replace(new RegExp(genre.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"), "")
+    .replace(/^(本章|章节|故事|中的|里的|之)/, "")
+    .replace(/[：:，,。！？!\s]/g, "")
+    .trim();
+  return (title.length > 8 ? title.slice(-8) : title) || fallback;
+}
+
+type ProviderPlan = z.infer<typeof planResponseSchema>;
+
+function normalizeProviderPlan(result: ProviderPlan, draft: StoryDraft) {
+  const backup = fastPlan(draft);
+  const used = new Set<string>();
+  const outline = Array.from({ length: draft.chapterCount }, (_, index) => {
+    const source = result.outline[index];
+    const fallback = backup.outline[index]!;
+    let title = conciseChapterTitle(source?.title ?? "", draft.genres[0] ?? "", fallback.title);
+    if (used.has(title)) title = `${title.slice(0, 6)}·${index + 1}`;
+    used.add(title);
+    return { index: index + 1, title, summary: (source?.summary?.trim().slice(0, 45) || fallback.summary) };
+  });
+  return {
+    ...result,
+    title: result.title.trim() || backup.title,
+    logline: result.logline.trim() || backup.logline,
+    protagonistA: result.protagonistA.trim() || backup.protagonistA,
+    protagonistB: result.protagonistB.trim() || backup.protagonistB,
+    coreElement: result.coreElement.trim() || backup.coreElement,
+    worldRules: Array.from({ length: 3 }, (_, index) => result.worldRules[index]?.trim().slice(0, 30) || backup.worldRules[index]!),
+    outline,
+    styleVector: result.styleVector,
+  };
+}
+
 export async function POST(request: Request) {
   const started = Date.now();
   const user = await getCurrentUser();
@@ -98,10 +135,10 @@ export async function POST(request: Request) {
   let result;
   let fallback = false;
   try {
-    result = !hasDeepSeek() && isDemoMode() ? demoPlan(parsed.data.chapterCount) : await deepSeekJson([
+    result = !hasDeepSeek() && isDemoMode() ? demoPlan(parsed.data.chapterCount) : normalizeProviderPlan(await deepSeekJson([
       { role: "system", content: generationSystemPrompt() },
-      { role: "user", content: `为以下原创小说设置生成精简全书规划：${JSON.stringify(parsed.data)}。抽象偏好仅参考倾向：${JSON.stringify(styleGuidance)}。只输出 JSON 字段 title、logline、worldRules、protagonistA、protagonistB、coreElement、outline、styleVector。outline 必须恰好 ${parsed.data.chapterCount} 章，每章 title 不超过12字、summary 不超过45字；worldRules 恰好3条、每条不超过30字。styleVector 必须恰好24个0到1数字。不得借用已有小说角色和情节。` },
-    ], planResponseSchema, 900, 9_200);
+      { role: "user", content: `为以下原创小说设置生成精简全书规划：${JSON.stringify(parsed.data)}。抽象偏好仅参考倾向：${JSON.stringify(styleGuidance)}。只输出 JSON 字段 title、logline、worldRules、protagonistA、protagonistB、coreElement、outline、styleVector。必须补全两位主角和核心元素；outline 必须恰好 ${parsed.data.chapterCount} 章，每章只含 title、summary，title 为4到8字且不含题材前缀，summary 不超过45字；worldRules 恰好3条、每条不超过30字。styleVector 必须恰好24个0到1数字。不得借用已有小说角色和情节。` },
+    ], planResponseSchema, 900, 9_200), parsed.data);
     if (!deterministicSafetyCheck(JSON.stringify(result)).safe) throw new Error("UNSAFE_OUTPUT");
   } catch {
     fallback = true;
