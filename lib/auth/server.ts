@@ -1,4 +1,5 @@
 import { createNeonAuth } from "@neondatabase/auth/next/server";
+import { isAuthRequired, isDemoMode } from "@/lib/runtime";
 
 let authInstance: ReturnType<typeof createNeonAuth> | null = null;
 
@@ -11,7 +12,7 @@ export function getNeonAuth() {
 }
 
 export async function getCurrentUser() {
-  if (process.env.NODE_ENV !== "production" && process.env.NEXT_PUBLIC_DEMO_MODE === "true") {
+  if (isDemoMode() || !isAuthRequired()) {
     return { id: "demo-user", name: "试墨人", email: "demo@moxi.local" };
   }
   const auth = getNeonAuth();

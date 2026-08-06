@@ -42,7 +42,7 @@ export function LibraryWorkspace() {
   const [error, setError] = useState("");
   const [generating, setGenerating] = useState(false);
   const [preferenceCleared,setPreferenceCleared]=useState(false);
-  const isDemo=process.env.NEXT_PUBLIC_DEMO_MODE==="true";
+  const isDemo=process.env.NEXT_PUBLIC_DEMO_MODE==="true" || process.env.NEXT_PUBLIC_AUTH_REQUIRED!=="true";
 
   useEffect(()=>{
     if(isDemo)return;

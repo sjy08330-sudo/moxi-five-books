@@ -5,6 +5,7 @@ import { deepSeekJson, generationSystemPrompt, hasDeepSeek } from "@/lib/deepsee
 import { deterministicSafetyCheck } from "@/lib/content-safety";
 import { suggestSchema } from "@/lib/schemas";
 import { z } from "zod";
+import { isDemoMode } from "@/lib/runtime";
 
 const responseSchema = z.object({ value: z.string().min(1).max(160) });
 const demoValues = {
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
   if (!safety.safe) return NextResponse.json({ error: safety.reason }, { status: 422 });
   const quota = await consumeQuota(user.id, "setup");
   if (!quota.allowed) return NextResponse.json({ error: "今日 AI 设定额度已用完，明日零点恢复。", code: "QUOTA_EXCEEDED" }, { status: 429 });
-  if (!hasDeepSeek() && process.env.NODE_ENV !== "production") return NextResponse.json({ value: demoValues[parsed.data.field] });
+  if (!hasDeepSeek() && isDemoMode()) return NextResponse.json({ value: demoValues[parsed.data.field] });
   try {
     const result = await deepSeekJson([
       { role: "system", content: generationSystemPrompt() },

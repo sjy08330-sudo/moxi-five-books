@@ -3,6 +3,7 @@ import { consumeQuota, getBookContext, hasDatabase, saveChapter } from "@/lib/db
 import { deepSeekStream, generationSystemPrompt, hasDeepSeek, moderateContent } from "@/lib/deepseek";
 import { deterministicSafetyCheck } from "@/lib/content-safety";
 import { captureServerEvent } from "@/lib/analytics";
+import { isDemoMode } from "@/lib/runtime";
 
 const DEMO_TEXT = `雨丝斜斜地穿过青瓦，夜色浓得化不开。\n\n城南的长乐巷里，纸灯一盏盏亮起，又在风里摇晃。沈砚舟站在巷口，指尖捏着一封被雨水洇湿的信。墨迹晕开，唯有末尾一行小字尚能辨认——\n\n「戌时三刻，灯下见。」\n\n他抬眼望向巷深处那盏未熄的灯。灯影后的人影修长，似在等他，又似早已看穿他的迟疑。\n\n沈砚舟没有立刻回应。他记得三年前的那场大火，记得火场里那双没有再握住他的手，也记得此后每一个雨夜，这盏灯始终亮着。`;
 
@@ -30,7 +31,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const send = (payload: object) => controller.enqueue(encoder.encode(sse(payload)));
       send({ type: "start", chapter: chapterIndex });
       try {
-        if (!hasDeepSeek() && process.env.NODE_ENV !== "production") {
+        if (!hasDeepSeek() && isDemoMode()) {
           for (const piece of DEMO_TEXT.match(/[\s\S]{1,24}/g) ?? []) { complete += piece; send({ type: "delta", delta: piece }); await new Promise((resolve) => setTimeout(resolve, 16)); }
         } else {
           const generationContext = databaseContext ?? input;

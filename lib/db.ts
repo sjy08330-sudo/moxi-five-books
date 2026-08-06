@@ -1,10 +1,10 @@
 import { neon } from "@neondatabase/serverless";
 import { blendPreference, normalizeVector } from "./story";
 import type { BookPlan, StoryDraft } from "./types";
+import { isAuthRequired, isDemoMode } from "./runtime";
 
 export function hasDatabase() {
-  const demo = process.env.NODE_ENV !== "production" && process.env.NEXT_PUBLIC_DEMO_MODE === "true";
-  return Boolean(process.env.DATABASE_URL) && !demo;
+  return Boolean(process.env.DATABASE_URL) && isAuthRequired() && !isDemoMode();
 }
 
 function sqlClient() {
