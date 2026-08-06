@@ -1,0 +1,26 @@
+1:"$Sreact.fragment"
+2:"$Sreact.suspense"
+3:I[16925,["./_next/static/chunks/00z1ndfnpmz92.js","./_next/static/chunks/12eg3mgh6udhn.js"],"CreatorStudio"]
+4:I[97367,["./_next/static/chunks/00z1ndfnpmz92.js"],"OutletBoundary"]
+8:I[97367,["./_next/static/chunks/00z1ndfnpmz92.js"],"ViewportBoundary"]
+9:I[97367,["./_next/static/chunks/00z1ndfnpmz92.js"],"MetadataBoundary"]
+a:I[27201,["./_next/static/chunks/00z1ndfnpmz92.js"],"IconMark"]
+c:I[17894,["./_next/static/chunks/00z1ndfnpmz92.js"],"PostHogProvider"]
+d:I[39756,["./_next/static/chunks/00z1ndfnpmz92.js"],"default"]
+e:I[37457,["./_next/static/chunks/00z1ndfnpmz92.js"],"default"]
+:HL["./_next/static/chunks/279c6ee9wwzdm.css","style"]
+:HL["./_next/static/chunks/2fxb547vgk_ic.css","style"]
+:HL["./_next/static/chunks/3i4fiysypvcs-.css","style"]
+:HL["./_next/static/chunks/0ajy0aprxen6w.css","style"]
+:HL["./_next/static/chunks/0mbtmogbp8cb4.css","style"]
+:HL["./_next/static/chunks/3b4m0lhzu-zd3.css","style"]
+7:X
+0:{"buildId":"eL_8E8FzJVPErG292A4FT","data":[{"rsc":["$","$1","c",{"children":[["$","$2",null,{"fallback":["$","div",null,{"className":"page-loading","children":"铺开宣纸…"}],"children":["$","$L3",null,{}]}],[["$","script","script-0",{"src":"./_next/static/chunks/12eg3mgh6udhn.js","async":true}]],["$","$L4",null,{"children":["$","$2",null,{"name":"Next.MetadataOutlet","children":"$@5"}]}]]}],"isPartial":"$@6","staleTime":"$7","varyParams":null},{"rsc":["$","$1","h",{"children":[null,["$","$L8",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","div",null,{"hidden":true,"children":["$","$L9",null,{"children":["$","$2",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"墨戏五卷书｜AI 小说创作台"}],["$","meta","1",{"name":"description","content":"从偏好、人物与章法出发，写一卷只属于你的故事。"}],["$","link","2",{"rel":"icon","href":"/icon.svg?icon.1tl_3oz_x2_w_.svg","sizes":"any","type":"image/svg+xml"}],["$","$La","3",{}]]}]}]}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}],"isPartial":"$@b","staleTime":"$7","varyParams":null},{"rsc":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"./_next/static/chunks/279c6ee9wwzdm.css","precedence":"next"}],["$","link","1",{"rel":"stylesheet","href":"./_next/static/chunks/2fxb547vgk_ic.css","precedence":"next"}],["$","link","2",{"rel":"stylesheet","href":"./_next/static/chunks/3i4fiysypvcs-.css","precedence":"next"}],["$","link","3",{"rel":"stylesheet","href":"./_next/static/chunks/0ajy0aprxen6w.css","precedence":"next"}],["$","link","4",{"rel":"stylesheet","href":"./_next/static/chunks/0mbtmogbp8cb4.css","precedence":"next"}],["$","link","5",{"rel":"stylesheet","href":"./_next/static/chunks/3b4m0lhzu-zd3.css","precedence":"next"}],["$","script","script-0",{"src":"./_next/static/chunks/00z1ndfnpmz92.js","async":true}]],["$","html",null,{"lang":"zh-CN","children":["$","body",null,{"children":["$","$Lc",null,{"children":["$","$Ld",null,{"parallelRouterKey":"children","template":["$","$Le",null,{}],"notFound":[[["$","title",null,{"children":"404: This page could not be found."}],["$","div",null,{"style":{"fontFamily":"system-ui,\"Segoe UI\",Roboto,Helvetica,Arial,sans-serif,\"Apple Color Emoji\",\"Segoe UI Emoji\"","height":"100vh","textAlign":"center","display":"flex","flexDirection":"column","alignItems":"center","justifyContent":"center"},"children":["$","div",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}"}}],["$","h1",null,{"className":"next-error-h1","style":{"display":"inline-block","margin":"0 20px 0 0","padding":"0 23px 0 0","fontSize":24,"fontWeight":500,"verticalAlign":"top","lineHeight":"49px"},"children":404}],["$","div",null,{"style":{"display":"inline-block"},"children":["$","h2",null,{"style":{"fontSize":14,"fontWeight":400,"lineHeight":"49px","margin":0},"children":"This page could not be found."}]}]]}]}]],[]]}]}]}]}]]}],"isPartial":"$@f","staleTime":"$7","varyParams":null}],"isUpgradeableISRFallback":false,"a":"$@10","rootVaryParams":null,"needsRuntimeRequest":"$@11"}
+5:null
+7:300
+11:true
+7:C
+10:0
+b:"$undefined"
+f:"$undefined"
+6:"$undefined"
