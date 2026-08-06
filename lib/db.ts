@@ -1,10 +1,10 @@
 import { neon } from "@neondatabase/serverless";
 import { blendPreference, normalizeVector } from "./story";
 import type { BookPlan, StoryDraft } from "./types";
-import { isAuthRequired, isDemoMode } from "./runtime";
+import type { AccessTier } from "./auth/server";
 
 export function hasDatabase() {
-  return Boolean(process.env.DATABASE_URL) && isAuthRequired() && !isDemoMode();
+  return Boolean(process.env.DATABASE_URL);
 }
 
 function sqlClient() {
@@ -12,17 +12,41 @@ function sqlClient() {
   return neon(process.env.DATABASE_URL);
 }
 
-export async function consumeQuota(userId: string, kind: "setup" | "chapter", limit = 3) {
-  if (!hasDatabase()) return { allowed: true, count: 0 };
+export function quotaLimit(accessTier: AccessTier) {
+  return accessTier === "unlimited" ? null : accessTier === "five" ? 5 : 3;
+}
+
+export function assistQuotaStatus() {
+  return { allowed: true, limit: null, count: 0, remaining: null, resetAt: null, kind: "assist" as const };
+}
+
+export async function getAiQuotaStatus(userId: string, accessTier: AccessTier) {
+  const limit = quotaLimit(accessTier);
+  if (limit === null) return { limit: null, used: 0, remaining: null, resetAt: null };
+  if (!hasDatabase()) return { limit, used: 0, remaining: limit, resetAt: "明日 00:00" };
+  const rows = await sqlClient().query(
+    `SELECT count FROM daily_usage
+     WHERE user_id=$1 AND usage_date=(now() AT TIME ZONE 'Asia/Shanghai')::date AND kind='ai'`,
+    [userId],
+  ) as Array<{ count: number }>;
+  const used = rows[0]?.count ?? 0;
+  return { limit, used, remaining: Math.max(0, limit - used), resetAt: "明日 00:00" };
+}
+
+export async function consumeAiQuota(userId: string, accessTier: AccessTier) {
+  const limit = quotaLimit(accessTier);
+  if (limit === null) return { allowed: true, limit: null, count: 0, remaining: null, resetAt: null };
+  if (!hasDatabase()) return { allowed: false, limit, count: limit, remaining: 0, resetAt: "明日 00:00" };
   const sql = sqlClient();
   const rows = await sql.query(
     `INSERT INTO daily_usage (user_id, usage_date, kind, count)
-     VALUES ($1, (now() AT TIME ZONE 'Asia/Shanghai')::date, $2, 1)
+     VALUES ($1, (now() AT TIME ZONE 'Asia/Shanghai')::date, 'ai', 1)
      ON CONFLICT (user_id, usage_date, kind) DO UPDATE SET count = daily_usage.count + 1, updated_at = now()
-     WHERE daily_usage.count < $3
-     RETURNING count`, [userId, kind, limit],
+     WHERE daily_usage.count < $2
+     RETURNING count`, [userId, limit],
   ) as Array<{ count: number }>;
-  return { allowed: rows.length > 0, count: rows[0]?.count ?? limit };
+  const count = rows[0]?.count ?? limit;
+  return { allowed: rows.length > 0, limit, count, remaining: Math.max(0, limit - count), resetAt: "明日 00:00" };
 }
 
 export async function persistBook(userId: string, draft: StoryDraft, plan: BookPlan) {
@@ -32,7 +56,7 @@ export async function persistBook(userId: string, draft: StoryDraft, plan: BookP
   await sql.transaction([
     sql.query(`INSERT INTO books (id,user_id,title,status,genres,relationship,length_mode,chapter_count,target_words,font,protagonist_a,protagonist_b,core_element,logline,world_rules,style_vector)
       VALUES ($1,$2,$3,'serial',$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::vector)`,
-      [plan.id,userId,plan.title,JSON.stringify(draft.genres),draft.genres.includes("男同")?"双男主":draft.genres.includes("女同")?"双女主":"双主角",draft.lengthMode,draft.chapterCount,({short:2000,medium:3500,long:5000,serial:4500}[draft.lengthMode])*draft.chapterCount,draft.font,plan.protagonistA,plan.protagonistB,plan.coreElement,plan.logline,JSON.stringify(plan.worldRules),vector]),
+      [plan.id,userId,plan.title,JSON.stringify(draft.genres),draft.relationships.join(" · "),draft.lengthMode,draft.chapterCount,({short:2000,medium:3500,long:5000,serial:4500}[draft.lengthMode])*draft.chapterCount,draft.font,plan.protagonistA,plan.protagonistB,plan.coreElement,plan.logline,JSON.stringify(plan.worldRules),vector]),
     sql.query(`INSERT INTO book_volumes (book_id,volume_index,title,chapter_count,outline) VALUES ($1,1,'第一卷',$2,$3::jsonb)`, [plan.id,draft.chapterCount,JSON.stringify(plan.outline)]),
     ...plan.outline.map((chapter) => sql.query(`INSERT INTO chapters (book_id,volume_index,chapter_index,title,status,summary) VALUES ($1,1,$2,$3,'pending',$4)`, [plan.id,chapter.index,chapter.title,chapter.summary])),
   ]);
@@ -44,12 +68,17 @@ export async function setBookFavorite(userId: string, bookId: string, favorite: 
   if (favorite) await sql.query(`INSERT INTO favorites (user_id,book_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [userId,bookId]);
   else await sql.query(`DELETE FROM favorites WHERE user_id=$1 AND book_id=$2`, [userId,bookId]);
   const rows = await sql.query(`SELECT b.style_vector::text AS vector FROM favorites f JOIN books b ON b.id=f.book_id WHERE f.user_id=$1 ORDER BY f.created_at`, [userId]) as Array<{vector:string}>;
+  if (rows.length === 0) {
+    await sql.query(`DELETE FROM preference_profiles WHERE user_id=$1`, [userId]);
+    return { favoriteCount: 0 };
+  }
   let preference = Array(24).fill(0) as number[];
   for (const row of rows) {
     const vector = row.vector.replace(/[\[\]]/g, "").split(",").map(Number);
     preference = preference.some(Boolean) ? blendPreference(preference, vector) : normalizeVector(vector);
   }
   await sql.query(`INSERT INTO preference_profiles (user_id,style_vector,favorite_count,updated_at) VALUES ($1,$2::vector,$3,now()) ON CONFLICT(user_id) DO UPDATE SET style_vector=excluded.style_vector,favorite_count=excluded.favorite_count,updated_at=now()`, [userId,`[${preference.join(",")}]`,rows.length]);
+  return { favoriteCount: rows.length };
 }
 
 export async function saveChapter(bookId: string, chapterIndex: number, content: string, summary: string) {

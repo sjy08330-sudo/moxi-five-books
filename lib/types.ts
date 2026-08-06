@@ -4,7 +4,11 @@ export type FontChoice = "song" | "wenkai" | "source-serif";
 
 export type StoryDraft = {
   genres: string[];
+  relationships: string[];
+  dynamics: string[];
   tone: string;
+  perspective: string;
+  ending: string;
   protagonistA: string;
   protagonistB: string;
   coreElement: string;

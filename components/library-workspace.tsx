@@ -1,40 +1,31 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AppShell } from "./app-shell";
 import { AlertIcon, BookIcon, DownloadIcon, FeatherIcon, HeartIcon, MoonIcon, PlusIcon } from "./icons";
-import { DEMO_OUTLINE } from "@/lib/constants";
 import { formatChineseCount } from "@/lib/story";
 import type { BookPlan, Chapter, FontChoice, LibraryBook, StoryDraft } from "@/lib/types";
-
-const DEMO_CHAPTER = `雨丝斜斜地穿过青瓦，夜色浓得化不开。\n\n城南的长乐巷里，纸灯一盏盏亮起，又在风里摇晃。沈砚舟站在巷口，指尖捏着一封被雨水洇湿的信。墨迹晕开，唯有末尾一行小字尚能辨认——\n\n「戌时三刻，灯下见。」\n\n他抬眼望向巷深处那盏未熄的灯。灯影后的人影修长，似在等他，又似早已看穿他的迟疑。\n\n沈砚舟没有立刻回应。他记得三年前的那场大火，记得火场里那双没有再握住他的手，也记得此后每一个雨夜，这盏灯始终亮着。`;
-
-const DEMO_BOOKS: LibraryBook[] = [
-  { id: "demo-spring-lamp", title: "春灯照故人", genres: ["古风", "悬疑"], relationship: "双男主", totalChapters: 10, completedChapters: 3, targetWords: 50000, currentWords: 8732, status: "serial", favorite: true, updatedAt: "今日 21:47", font: "song" },
-  { id: "demo-ink", title: "墨痕录", genres: ["古风", "权谋"], relationship: "群像", totalChapters: 24, completedChapters: 18, targetWords: 120000, currentWords: 88305, status: "serial", favorite: false, updatedAt: "昨日 16:22", font: "source-serif" },
-  { id: "demo-river", title: "山河枕雪", genres: ["武侠", "言情"], relationship: "女主", totalChapters: 15, completedChapters: 15, targetWords: 70000, currentWords: 71902, status: "complete", favorite: false, updatedAt: "三日前 11:03", font: "wenkai" },
-  { id: "demo-wind", title: "长风不渡", genres: ["古风", "爱情"], relationship: "双男主", totalChapters: 8, completedChapters: 2, targetWords: 30000, currentWords: 10409, status: "serial", favorite: false, updatedAt: "五月初七 09:41", font: "song" },
-];
+import { captureProductEvent } from "@/lib/client-analytics";
 
 function makeChapters(book: LibraryBook, plan?: BookPlan): Chapter[] {
-  const names = plan?.outline.map((item) => item.title) ?? DEMO_OUTLINE;
+  const names = plan?.outline.map((item) => item.title) ?? [];
   return Array.from({ length: book.totalChapters }, (_, index) => ({
     id: `${book.id}-${index + 1}`,
     index: index + 1,
     title: names[index] ?? `第${index + 1}章`,
-    content: index < book.completedChapters ? DEMO_CHAPTER : "",
-    summary: index < book.completedChapters ? "一封旧信将两位故人重新引到同一场未结的旧案前。" : "",
-    status: index < book.completedChapters ? "complete" : "pending",
+    content: "",
+    summary: "",
+    status: "pending",
   }));
 }
 
 export function LibraryWorkspace() {
   const searchParams = useSearchParams();
   const requestedId = searchParams.get("book");
-  const [books, setBooks] = useState(DEMO_BOOKS);
-  const [activeId, setActiveId] = useState(requestedId ?? DEMO_BOOKS[0]!.id);
-  const [chaptersByBook, setChaptersByBook] = useState<Record<string, Chapter[]>>(() => Object.fromEntries(DEMO_BOOKS.map((book) => [book.id, makeChapters(book)])));
+  const [books, setBooks] = useState<LibraryBook[]>([]);
+  const [activeId, setActiveId] = useState(requestedId ?? "");
+  const [chaptersByBook, setChaptersByBook] = useState<Record<string, Chapter[]>>({});
   const [activeChapter, setActiveChapter] = useState(1);
   const [filter, setFilter] = useState<"all" | "serial" | "complete" | "favorite">("all");
   const [fontSize, setFontSize] = useState(18);
@@ -42,28 +33,33 @@ export function LibraryWorkspace() {
   const [error, setError] = useState("");
   const [generating, setGenerating] = useState(false);
   const [preferenceCleared,setPreferenceCleared]=useState(false);
-  const isDemo=process.env.NEXT_PUBLIC_DEMO_MODE==="true" || process.env.NEXT_PUBLIC_AUTH_REQUIRED!=="true";
+  const [loading, setLoading] = useState(true);
+  const autoGenerateStarted = useRef(false);
 
   useEffect(()=>{
-    if(isDemo)return;
     let cancelled=false;
     void fetch("/api/books").then(async(response)=>{if(!response.ok)throw new Error("书库读取失败");return response.json() as Promise<{books:LibraryBook[]}>;}).then(({books:remoteBooks})=>{
-      if(cancelled||!remoteBooks.length)return;
-      setBooks(remoteBooks);setActiveId((current)=>remoteBooks.some((book)=>book.id===current)?current:remoteBooks[0]!.id);
-    }).catch((cause)=>{if(!cancelled)setError(cause instanceof Error?cause.message:"书库读取失败");});
+      if(cancelled)return;
+      setBooks(remoteBooks);setActiveId((current)=>remoteBooks.some((book)=>book.id===current)?current:(remoteBooks[0]?.id??""));
+    }).catch((cause)=>{if(!cancelled)setError(cause instanceof Error?cause.message:"书库读取失败");}).finally(()=>{if(!cancelled)setLoading(false);});
     return()=>{cancelled=true;};
-  },[isDemo]);
+  },[]);
 
   useEffect(()=>{
-    if(isDemo||activeId.startsWith("demo-"))return;
+    if(!activeId)return;
     let cancelled=false;
     void fetch(`/api/books/${activeId}`).then(async(response)=>{if(!response.ok)throw new Error("作品读取失败");return response.json() as Promise<{book:LibraryBook;chapters:Chapter[]}>;}).then((data)=>{
       if(cancelled)return;
-      setBooks((current)=>current.map((book)=>book.id===data.book.id?data.book:book));
+      setBooks((current)=>current.map((book)=>book.id===data.book.id?{
+        ...data.book,
+        completedChapters: Math.max(data.book.completedChapters, book.completedChapters),
+        currentWords: Math.max(data.book.currentWords, book.currentWords),
+        favorite: data.book.favorite || book.favorite,
+      }:book));
       setChaptersByBook((current)=>({...current,[data.book.id]:data.chapters}));
     }).catch((cause)=>{if(!cancelled)setError(cause instanceof Error?cause.message:"作品读取失败");});
     return()=>{cancelled=true;};
-  },[activeId,isDemo]);
+  },[activeId]);
 
   useEffect(() => {
     if (!requestedId) return;
@@ -75,7 +71,7 @@ export function LibraryWorkspace() {
         const existing = books.some((book) => book.id === plan.id);
         if (!existing) {
           const targetWords = draft.chapterCount * ({ short: 2000, medium: 3500, long: 5000, serial: 4500 }[draft.lengthMode]);
-          const created: LibraryBook = { id: plan.id, title: plan.title, genres: draft.genres, relationship: draft.genres.includes("男同") ? "双男主" : draft.genres.includes("女同") ? "双女主" : "双主角", totalChapters: draft.chapterCount, completedChapters: 0, targetWords, currentWords: 0, status: "serial", favorite: false, updatedAt: "刚刚", font: draft.font };
+          const created: LibraryBook = { id: plan.id, title: plan.title, genres: draft.genres, relationship: draft.relationships.join(" · "), totalChapters: draft.chapterCount, completedChapters: 0, targetWords, currentWords: 0, status: "serial", favorite: false, updatedAt: "刚刚", font: draft.font };
           setBooks((current) => [created, ...current]);
           setChaptersByBook((current) => ({ ...current, [plan.id]: makeChapters(created, plan) }));
         }
@@ -85,12 +81,13 @@ export function LibraryWorkspace() {
     return()=>window.clearTimeout(timer);
   }, [requestedId, books]);
 
-  const activeBook = books.find((book) => book.id === activeId) ?? books[0]!;
-  const chapters = chaptersByBook[activeBook.id] ?? makeChapters(activeBook);
-  const selectedChapter = chapters.find((chapter) => chapter.index === activeChapter) ?? chapters[0]!;
+  const activeBook = books.find((book) => book.id === activeId) ?? books[0] ?? null;
+  const chapters = activeBook ? (chaptersByBook[activeBook.id] ?? makeChapters(activeBook)) : [];
+  const selectedChapter = chapters.find((chapter) => chapter.index === activeChapter) ?? chapters[0] ?? null;
   const visibleBooks = useMemo(() => books.filter((book) => filter === "all" || (filter === "favorite" ? book.favorite : book.status === filter)), [books, filter]);
 
   const generateChapter = useCallback(async () => {
+    if (!activeBook) return;
     const next = chapters.find((chapter) => chapter.status !== "complete");
     if (!next) return;
     setGenerating(true); setError(""); setActiveChapter(next.index);
@@ -114,8 +111,9 @@ export function LibraryWorkspace() {
           if (payload.type === "error") throw new Error(payload.error ?? "章节生成失败");
         }
       }
-      setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, content: content || DEMO_CHAPTER, status: "complete", summary: "新线索浮出水面，两位主角的信任向前推进。" } : chapter) }));
-      setBooks((current) => current.map((book) => book.id === activeBook.id ? { ...book, completedChapters: Math.min(book.totalChapters, book.completedChapters + 1), currentWords: book.currentWords + (content || DEMO_CHAPTER).length, updatedAt: "刚刚" } : book));
+      if (!content.trim()) throw new Error("本章没有生成有效正文，请重试。");
+      setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, content, status: "complete", summary: "本章已完成，人物状态与伏笔记忆已同步更新。" } : chapter) }));
+      setBooks((current) => current.map((book) => book.id === activeBook.id ? { ...book, completedChapters: Math.min(book.totalChapters, book.completedChapters + 1), currentWords: book.currentWords + content.length, updatedAt: "刚刚" } : book));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "网络波动导致生成中断，请重试。已生成内容不会丢失。");
       setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, status: "failed" } : chapter) }));
@@ -123,35 +121,45 @@ export function LibraryWorkspace() {
   }, [activeBook, chapters]);
 
   useEffect(() => {
-    if (searchParams.get("generate") !== "1" || activeBook.completedChapters !== 0 || generating) return;
+    if (!activeBook || searchParams.get("generate") !== "1" || activeBook.completedChapters !== 0 || generating || autoGenerateStarted.current) return;
+    autoGenerateStarted.current = true;
     const timer=window.setTimeout(()=>void generateChapter(),0);
     return()=>window.clearTimeout(timer);
-  }, [searchParams, activeBook.completedChapters, generating, generateChapter]);
+  }, [searchParams, activeBook?.completedChapters, generating, generateChapter]);
 
   async function toggleFavorite() {
+    if (!activeBook) return;
     const favorite = !activeBook.favorite;
     setBooks((current) => current.map((book) => book.id === activeBook.id ? { ...book, favorite } : book));
     await fetch(`/api/books/${activeBook.id}/favorite`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ favorite }) }).catch(() => undefined);
+    captureProductEvent("favorite_toggled", { favorite });
   }
 
   function setFont(font: FontChoice) {
+    if (!activeBook) return;
     setBooks((current) => current.map((book) => book.id === activeBook.id ? { ...book, font } : book));
     window.localStorage.setItem("moxi-preferred-font",font);
-    if(!isDemo)void fetch(`/api/books/${activeBook.id}`,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({font})}).catch(()=>undefined);
+    captureProductEvent("font_changed", { font });
+    void fetch(`/api/books/${activeBook.id}`,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({font})}).catch(()=>undefined);
   }
 
   async function clearPersonalization(){
     setPreferenceCleared(true);
-    if(!isDemo)await fetch("/api/preferences",{method:"DELETE"}).catch(()=>undefined);
+    await fetch("/api/preferences",{method:"DELETE"}).catch(()=>undefined);
   }
 
   async function exportBook(format: "txt" | "md") {
+    if (!activeBook) return;
     const completed = chapters.filter((chapter) => chapter.status === "complete");
     const separator = format === "md" ? "\n\n" : "\r\n\r\n";
     const content = completed.map((chapter) => `${format === "md" ? "## " : ""}第${chapter.index}章 ${chapter.title}${separator}${chapter.content}`).join(separator);
     const blob = new Blob([`${activeBook.title}${separator}${content}`], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = `${activeBook.title}.${format}`; link.click(); URL.revokeObjectURL(url);
+    captureProductEvent("book_exported", { format, chapter_count: completed.length });
   }
+
+  if (loading) return <AppShell><main className="library-empty"><div className="empty-scroll"><span>墨</span><h1>正在启封书库</h1><p>稍候片刻，你的书卷正在归架。</p></div></main></AppShell>;
+  if (!activeBook || !selectedChapter) return <AppShell><main className="library-empty"><div className="empty-scroll"><span>空</span><h1>书架尚空，正好落第一笔</h1><p>这里不会预放示例文章。完成一次“研墨成文”后，你亲手创作的书才会出现在这里。</p><a href="/studio">返回研墨设定</a><small>手机上也可以向右滑回上一页</small></div></main></AppShell>;
 
   return (
     <AppShell>
@@ -183,7 +191,7 @@ export function LibraryWorkspace() {
             <aside className="chapter-list"><h3>章节目录</h3>{chapters.map((chapter) => <button type="button" key={chapter.id} onClick={() => setActiveChapter(chapter.index)} className={chapter.index === selectedChapter.index ? "selected" : ""} disabled={chapter.status === "pending"}><span>第{chapter.index}章</span><em>{chapter.title}</em><i>{chapter.status === "complete" ? "✓" : chapter.status === "generating" ? "墨" : chapter.status === "failed" ? "!" : "◇"}</i></button>)}<button type="button" className="outline-button" onClick={generateChapter} disabled={generating}><PlusIcon size={16}/>续写下一章</button></aside>
             <article className={`chapter-content font-${activeBook.font}`} style={{ fontSize }}><h3>第{selectedChapter.index}章　{selectedChapter.title}</h3>{selectedChapter.status === "generating" && !selectedChapter.content && <p className="ink-loading">墨迹正在纸上洇开……</p>}{(selectedChapter.content || "此章尚未落笔。").split("\n\n").map((paragraph, index) => <p key={index}>{paragraph}</p>)}</article>
           </div>
-          <footer className="preference-footer"><div><h3>偏好印记 <small>基于收藏逐渐调整，可随时清除</small></h3><div>{preferenceCleared?<span>尚未形成新的偏好</span>:["慢热关系", "机锋对白", "古风悬疑", "克制情绪", "旧案重提", activeBook.relationship].map((tag) => <span key={tag}>{tag}</span>)}</div></div><button type="button" onClick={clearPersonalization} disabled={preferenceCleared}>{preferenceCleared?"已清除":"清除个性化偏好"}</button></footer>
+          <footer className="preference-footer"><div><h3>偏好印记 <small>收藏会更新 24 维风格向量，并影响下一次生成</small></h3><div>{preferenceCleared ? <span>尚未形成新的偏好</span> : activeBook.favorite ? [...activeBook.genres, activeBook.relationship, "已融入个性化向量"].map((tag) => <span key={tag}>{tag}</span>) : <span>点亮爱心后，系统才会学习这本书的风格倾向</span>}</div></div><button type="button" onClick={clearPersonalization} disabled={preferenceCleared}>{preferenceCleared?"已清除":"清除个性化偏好"}</button></footer>
           {error && <div className="generation-error" role="alert"><AlertIcon/><div><strong>生成失败</strong><p>{error}</p></div><button type="button" onClick={generateChapter}>重试</button></div>}
         </section>
       </main>

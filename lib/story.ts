@@ -1,4 +1,4 @@
-import { CHAPTER_COUNTS, DEFAULT_DRAFT, GENRES, LENGTH_CONFIG, TONES } from "./constants";
+import { CHAPTER_COUNTS, DEFAULT_DRAFT, DYNAMICS, ENDINGS, GENRES, LENGTH_CONFIG, PERSPECTIVES, RELATIONSHIPS, TONES } from "./constants";
 import type { ChapterCount, LengthMode, StoryDraft } from "./types";
 
 export function normalizeChapterCount(value: unknown): ChapterCount {
@@ -34,7 +34,11 @@ export function createRandomDraft(random: () => number = Math.random): StoryDraf
   return {
     ...DEFAULT_DRAFT,
     genres: [first, second],
+    relationships: [pick(RELATIONSHIPS, random)],
+    dynamics: [pick(DYNAMICS, random), pick(DYNAMICS, random)].filter((value, index, all) => all.indexOf(value) === index),
     tone: pick(TONES, random),
+    perspective: pick(PERSPECTIVES, random),
+    ending: pick(ENDINGS, random),
     lengthMode: pick(["short", "medium", "long", "serial"] as const, random),
     chapterCount: pick(CHAPTER_COUNTS, random),
     font: pick(["song", "wenkai", "source-serif"] as const, random),

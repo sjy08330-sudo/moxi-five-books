@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/server";
-import { consumeQuota, getStyleGuidance, persistBook } from "@/lib/db";
+import { consumeAiQuota, getStyleGuidance, persistBook } from "@/lib/db";
 import { deepSeekJson, generationSystemPrompt, hasDeepSeek, moderateContent } from "@/lib/deepseek";
 import { deterministicSafetyCheck } from "@/lib/content-safety";
 import { planResponseSchema, storyDraftSchema } from "@/lib/schemas";
@@ -27,10 +27,14 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: "创作设置不完整，请检查章节数与题材。" }, { status: 400 });
   const safety = deterministicSafetyCheck(JSON.stringify(parsed.data));
   if (!safety.safe) return NextResponse.json({ error: safety.reason }, { status: 422 });
-  const inputModeration = await moderateContent(JSON.stringify(parsed.data), "input");
-  if (!inputModeration.safe) return NextResponse.json({ error: "创作设置未通过内容安全审核，请调整后重试。" }, { status: 422 });
-  const quota = await consumeQuota(user.id, "setup");
-  if (!quota.allowed) { await captureServerEvent(user.id,"quota_blocked",{kind:"setup"}); return NextResponse.json({ error: "今日创作设定额度已用完，明日零点恢复。", code: "QUOTA_EXCEEDED" }, { status: 429 }); }
+  try {
+    const inputModeration = await moderateContent(JSON.stringify(parsed.data), "input");
+    if (!inputModeration.safe) return NextResponse.json({ error: "创作设置未通过内容安全审核，请调整后重试。" }, { status: 422 });
+  } catch {
+    return NextResponse.json({ error: "AI 审核服务暂时没有回应，请稍后重试。" }, { status: 502 });
+  }
+  const quota = await consumeAiQuota(user.id, user.accessTier);
+  if (!quota.allowed) { await captureServerEvent(user.id,"quota_blocked",{kind:"ai"}); return NextResponse.json({ error: "今日 AI 免费次数已用完，明日零点恢复。", code: "QUOTA_EXCEEDED", resetAt: quota.resetAt }, { status: 429 }); }
   try {
     const styleGuidance=await getStyleGuidance(user.id);
     const result = !hasDeepSeek() && isDemoMode() ? demoPlan(parsed.data.chapterCount) : await deepSeekJson([
@@ -42,7 +46,7 @@ export async function POST(request: Request) {
     const plan = { ...result, id: crypto.randomUUID(), styleVector: normalizeVector(result.styleVector) };
     await persistBook(user.id, parsed.data, plan);
     await captureServerEvent(user.id,"plan_completed",{latency_ms:Date.now()-started,chapters:parsed.data.chapterCount});
-    return NextResponse.json(plan);
+    return NextResponse.json({ ...plan, quota });
   } catch {
     await captureServerEvent(user.id,"plan_failed",{latency_ms:Date.now()-started});
     return NextResponse.json({ error: "大纲生成失败，请稍后重试；你的设置已保留。" }, { status: 502 });

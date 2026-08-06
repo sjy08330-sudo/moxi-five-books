@@ -3,7 +3,11 @@ import { CHAPTER_COUNTS, GENRES, TONES } from "./constants";
 
 export const storyDraftSchema = z.object({
   genres: z.array(z.string().min(1).max(20)).min(1).max(4),
+  relationships: z.array(z.string().min(1).max(20)).min(1).max(2).default(["无CP"]),
+  dynamics: z.array(z.string().min(1).max(20)).min(1).max(3).default(["温馨治愈"]),
   tone: z.string().min(1).max(20),
+  perspective: z.string().min(1).max(30).default("第三人称-限知"),
+  ending: z.string().min(1).max(20).default("HE"),
   protagonistA: z.string().max(120).default(""),
   protagonistB: z.string().max(120).default(""),
   coreElement: z.string().max(160).default(""),

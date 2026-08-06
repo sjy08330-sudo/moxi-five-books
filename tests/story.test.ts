@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHAPTER_COUNTS } from "@/lib/constants";
+import { CHAPTER_COUNTS, DYNAMICS, ENDINGS, GENRES, PERSPECTIVES, RELATIONSHIPS, TONES } from "@/lib/constants";
 import { blendPreference, createRandomDraft, estimateWords, normalizeChapterCount, normalizeVector } from "@/lib/story";
 
 describe("chapter count regression", () => {
@@ -10,7 +10,20 @@ describe("chapter count regression", () => {
     expect(normalizeChapterCount(15)).toBe(15);
   });
   it("always randomizes to a valid non-empty chapter count", () => {
-    for (const random of [0,.1,.4,.7,.999]) expect(CHAPTER_COUNTS).toContain(createRandomDraft(()=>random).chapterCount);
+    for (const random of [0,.1,.4,.7,.999]) {
+      const draft=createRandomDraft(()=>random);
+      expect(CHAPTER_COUNTS).toContain(draft.chapterCount);
+      expect(RELATIONSHIPS).toContain(draft.relationships[0]);
+      expect(DYNAMICS).toContain(draft.dynamics[0]);
+      expect(PERSPECTIVES).toContain(draft.perspective);
+      expect(ENDINGS).toContain(draft.ending);
+    }
+  });
+  it("offers a commercially useful range of story controls", () => {
+    expect(GENRES.length).toBeGreaterThanOrEqual(20);
+    expect(RELATIONSHIPS.length).toBeGreaterThanOrEqual(8);
+    expect(DYNAMICS.length).toBeGreaterThanOrEqual(12);
+    expect(TONES.length).toBeGreaterThanOrEqual(8);
   });
 });
 

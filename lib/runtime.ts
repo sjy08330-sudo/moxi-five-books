@@ -1,9 +1,9 @@
-/** Runtime switches. The default is a friction-free, browser-local writing mode. */
+/** Local visual-demo switch. Production uses username sessions backed by Postgres. */
 export function isDemoMode() {
   return process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 }
 
-/** Enable only when an email delivery provider and Neon Auth are configured. */
+/** Kept for compatibility with old imports; username login is always required. */
 export function isAuthRequired() {
-  return process.env.AUTH_REQUIRED === "true";
+  return true;
 }

@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { deterministicSafetyCheck } from "./content-safety";
+import { isDemoMode } from "./runtime";
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com";
 const DEFAULT_MODEL = "deepseek-v4-flash";
 
-export function hasDeepSeek() { return Boolean(process.env.DEEPSEEK_API_KEY); }
+export function hasDeepSeek() { return Boolean(process.env.DEEPSEEK_API_KEY) && !isDemoMode(); }
 
 type Message = { role: "system" | "user" | "assistant"; content: string };
 
@@ -60,9 +61,14 @@ export function generationSystemPrompt() {
 
 const moderationSchema = z.object({
   safe: z.boolean(),
-  category: z.enum(["safe", "sexual", "minor", "violence", "illegal", "copyright", "other"]),
-  reason: z.string().max(160),
-});
+  category: z.string().optional(),
+  reason: z.string().max(160).default(""),
+}).transform((result) => ({
+  safe: result.safe,
+  category: (["safe", "sexual", "minor", "violence", "illegal", "copyright", "other"] as const).find((value) => value === result.category)
+    ?? (result.safe ? "safe" as const : "other" as const),
+  reason: result.reason,
+}));
 
 export async function moderateContent(text: string, stage: "input" | "output") {
   const deterministic = deterministicSafetyCheck(text);

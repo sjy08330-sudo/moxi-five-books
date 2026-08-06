@@ -6,6 +6,8 @@ Sentry.init({
   sendDefaultPii: false,
   beforeSend(event) {
     if (event.request) { delete event.request.cookies; delete event.request.data; }
+    if (event.extra) for (const key of ["email","prompt","content","chapter","password","token"]) delete event.extra[key];
+    event.breadcrumbs?.forEach((breadcrumb) => { if (breadcrumb.data) for (const key of ["email","prompt","content","chapter","password","token"]) delete breadcrumb.data[key]; });
     return event;
   },
 });

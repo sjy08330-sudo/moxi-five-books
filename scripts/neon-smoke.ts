@@ -9,8 +9,12 @@ const userId = "integration-test-user";
 const id = crypto.randomUUID();
 
 const draft: StoryDraft = {
-  genres: ["悬疑"],
+  genres: ["悬疑刑侦"],
+  relationships: ["BL"],
+  dynamics: ["悬疑烧脑", "宿敌"],
   tone: "温暖克制",
+  perspective: "第三人称-限知",
+  ending: "HE",
   protagonistA: "沈砚",
   protagonistB: "谢临川",
   coreElement: "一盏记得前世的灯",

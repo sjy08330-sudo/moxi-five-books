@@ -1,5 +1,5 @@
 import { getCurrentUser } from "@/lib/auth/server";
-import { consumeQuota, getBookContext, hasDatabase, saveChapter } from "@/lib/db";
+import { consumeAiQuota, getBookContext, hasDatabase, saveChapter } from "@/lib/db";
 import { deepSeekStream, generationSystemPrompt, hasDeepSeek, moderateContent } from "@/lib/deepseek";
 import { deterministicSafetyCheck } from "@/lib/content-safety";
 import { captureServerEvent } from "@/lib/analytics";
@@ -18,10 +18,14 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const input = await request.json();
   const safety = deterministicSafetyCheck(JSON.stringify(input));
   if (!safety.safe) return Response.json({ error: safety.reason }, { status: 422 });
-  const inputModeration = await moderateContent(JSON.stringify(input), "input");
-  if (!inputModeration.safe) return Response.json({ error: "续写要求未通过内容安全审核，请调整后重试。" }, { status: 422 });
-  const quota = await consumeQuota(user.id,"chapter");
-  if (!quota.allowed) { await captureServerEvent(user.id,"quota_blocked",{kind:"chapter"}); return Response.json({ error: "今日正文生成额度已用完，明日零点恢复。", code: "QUOTA_EXCEEDED" }, { status: 429 }); }
+  try {
+    const inputModeration = await moderateContent(JSON.stringify(input), "input");
+    if (!inputModeration.safe) return Response.json({ error: "续写要求未通过内容安全审核，请调整后重试。" }, { status: 422 });
+  } catch {
+    return Response.json({ error: "AI 审核服务暂时没有回应，请稍后重试。" }, { status: 502 });
+  }
+  const quota = await consumeAiQuota(user.id, user.accessTier);
+  if (!quota.allowed) { await captureServerEvent(user.id,"quota_blocked",{kind:"ai"}); return Response.json({ error: "今日 AI 免费次数已用完，明日零点恢复。", code: "QUOTA_EXCEEDED", resetAt: quota.resetAt }, { status: 429 }); }
   const databaseContext = await getBookContext(user.id,id,chapterIndex);
   if (hasDatabase() && !databaseContext) return Response.json({ error: "作品不存在或无权访问。" }, { status: 404 });
 

@@ -1,0 +1,12 @@
+墨戏五卷书 · Netlify 部署说明
+
+1. 本压缩包已经按 Netlify 正确结构整理：package.json 与 netlify.toml 位于 ZIP 根目录，不会再出现手机打开 404 的问题。
+2. 最省事的方式是把 ZIP 拖到“moxi-five-scrolls-app”原项目的 Deploys 页面，这样会继续使用已配置好的数据库、DeepSeek Key 和解锁密码。
+3. 不要把 ZIP 拖成一个全新的 Netlify 项目；新项目不会自动继承服务器密钥。
+4. DeepSeek Key 不在压缩包和浏览器代码里，只保存在 Netlify 的服务端环境变量中。
+5. 正式分享地址：https://moxi-five-scrolls-app.netlify.app
+
+账户规则：
+- 新用户使用“用户名 + 密码”注册，不需要邮箱和验证码。
+- 普通账户每天可使用 AI 3 次。
+- 两种通行令分别提升为每天 5 次和不限次；具体密码只保存在桌面的站长说明文件中。

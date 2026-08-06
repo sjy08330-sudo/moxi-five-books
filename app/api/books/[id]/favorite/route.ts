@@ -8,7 +8,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const user = await getCurrentUser(); if (!user) return NextResponse.json({error:"请先登录。"},{status:401});
   const parsed = favoriteSchema.safeParse(await request.json()); if (!parsed.success) return NextResponse.json({error:"收藏状态无效。"},{status:400});
   const {id} = await context.params;
-  await setBookFavorite(user.id,id,parsed.data.favorite);
+  const preference = await setBookFavorite(user.id,id,parsed.data.favorite);
   await captureServerEvent(user.id,"favorite_changed",{favorite:parsed.data.favorite});
-  return NextResponse.json({favorite:parsed.data.favorite});
+  return NextResponse.json({favorite:parsed.data.favorite,preferenceUpdated:true,favoriteCount:preference?.favoriteCount??0});
 }
