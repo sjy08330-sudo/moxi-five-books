@@ -52,8 +52,8 @@ export async function deepSeekJson<T>(messages: Message[], schema: z.ZodType<T>,
   } finally { clearTimeout(timer); }
 }
 
-export async function deepSeekStream(messages: Message[], signal?: AbortSignal) {
-  return request(messages, { stream: true, signal, maxTokens: 9000 });
+export async function deepSeekStream(messages: Message[], signal?: AbortSignal, maxTokens = 9000) {
+  return request(messages, { stream: true, signal, maxTokens });
 }
 
 export function generationSystemPrompt() {
