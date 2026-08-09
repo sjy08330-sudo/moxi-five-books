@@ -23,11 +23,19 @@ function makeChapters(book: LibraryBook, plan?: BookPlan): Chapter[] {
 
 type ChapterStreamEvent = {
   type: "start" | "delta" | "completed" | "interrupted" | "error";
+  generationId?: string;
   delta?: string;
   error?: string;
   finishReason?: string | null;
   resume?: boolean;
 };
+
+const clientTraceEnabled = process.env.NODE_ENV !== "production" && process.env.NEXT_PUBLIC_GENERATION_DEBUG_LOGS === "true";
+
+function traceClientGeneration(event: string, details: Record<string, unknown>) {
+  if (!clientTraceEnabled) return;
+  console.info("[moxi-generation-client]", JSON.stringify({ event, ...details }));
+}
 
 function parseSseEvent(rawEvent: string): ChapterStreamEvent | null {
   const data = rawEvent
@@ -126,6 +134,7 @@ export function LibraryWorkspace() {
     let continuationCount = 0;
     let finished = false;
     let finalError = "";
+    let streamChunkCount = 0;
     setGenerating(true); setError(""); setActiveChapter(next.index);
     setChaptersByBook((current) => ({
       ...current,
@@ -143,6 +152,7 @@ export function LibraryWorkspace() {
             "content-type": "application/json",
             "idempotency-key": `${activeBook.id}-${next.index}-${generationId}-${continuationCount}`,
             "x-generation-id": generationId,
+            "x-continuation-attempt": String(continuationCount),
           },
           body: JSON.stringify({
             title: activeBook.title,
@@ -162,6 +172,7 @@ export function LibraryWorkspace() {
         const applyEvent = (payload: ChapterStreamEvent | null) => {
           if (!payload || !isCurrentGeneration()) return;
           if (payload.type === "delta" && payload.delta) {
+            streamChunkCount += 1;
             content = appendContinuation(content, payload.delta);
             setChaptersByBook((current) => ({
               ...current,
@@ -173,6 +184,7 @@ export function LibraryWorkspace() {
           if (payload.type === "completed" || payload.type === "interrupted" || payload.type === "error") {
             terminal = payload.type;
             if (payload.error) finalError = payload.error;
+            traceClientGeneration("STREAM TERMINAL", { generationId, serverGenerationId: payload.generationId ?? null, terminal, continuationCount, finishReason: payload.finishReason ?? null, uiStateLength: content.length, tail: content.slice(-100) });
           }
         };
         while (true) {
@@ -192,7 +204,10 @@ export function LibraryWorkspace() {
         }
         if (terminal === "error") break;
         continuationCount += 1;
-        if (continuationCount <= MAX_AUTOMATIC_CONTINUATIONS) await delay(continuationCount === 1 ? 420 : 900);
+        if (continuationCount <= MAX_AUTOMATIC_CONTINUATIONS) {
+          traceClientGeneration("CONTINUATION TRIGGERED", { generationId, continuationCount, nextRequestId: `${activeBook.id}-${next.index}-${generationId}-${continuationCount}`, bufferLength: content.length, tail: content.slice(-100) });
+          await delay(continuationCount === 1 ? 420 : 900);
+        }
       }
       if (!isCurrentGeneration()) return;
       if (!content.trim()) throw new Error("本章没有生成有效正文，请稍后重试。");
@@ -204,6 +219,10 @@ export function LibraryWorkspace() {
         setError(message);
         setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, content, status: "interrupted", summary: "正文暂时中断，已保留内容，可继续完成本章。" } : chapter) }));
       }
+      requestAnimationFrame(() => {
+        const domText = document.querySelector(".chapter-content")?.textContent ?? "";
+        traceClientGeneration("DOM", { generationId, finished, continuationCount, chunkCount: streamChunkCount, uiStateLength: content.length, domLength: domText.length, tail: domText.slice(-100) });
+      });
     } catch (cause) {
       if (!isCurrentGeneration()) return;
       setError(cause instanceof Error ? cause.message : "网络波动导致生成中断，请重试。已生成内容不会丢失。");
