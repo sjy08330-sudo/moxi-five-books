@@ -1,10 +1,11 @@
 import { getCurrentUser } from "@/lib/auth/server";
-import { consumeAiQuota, getBookContext, hasDatabase, saveChapter } from "@/lib/db";
-import { deepSeekStream, generationSystemPrompt, hasDeepSeek } from "@/lib/deepseek";
+import { consumeAiQuota, getBookContext, hasDatabase, saveChapter, updateStoryBibleAfterChapter } from "@/lib/db";
+import { deepSeekStream, generationSystemPrompt, hasDeepSeek, longFormNarrativeContract } from "@/lib/deepseek";
 import { deterministicSafetyCheck } from "@/lib/content-safety";
 import { captureServerEvent } from "@/lib/analytics";
 import { isDemoMode } from "@/lib/runtime";
 import { appendContinuation, decideGenerationEnd } from "@/lib/generation";
+import { formatStoryBibleForPrompt, planScene, type StoryBible } from "@/lib/story-bible";
 
 // Netlify supports synchronous functions up to 60 seconds. Keeping this route
 // at 55 seconds prevents our own timeout from cutting a provider stream mid-sentence.
@@ -57,9 +58,15 @@ function fallbackChapter(input: Record<string, unknown>, chapterIndex: number) {
 function compactGenerationContext(source: Record<string, unknown>, chapterIndex: number) {
   const chapters = Array.isArray(source.chapters) ? source.chapters.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object") : [];
   const current = chapters.find((chapter) => Number(chapter.chapter_index) === chapterIndex) ?? (source.chapter as Record<string, unknown> | undefined) ?? {};
+  const storyBible = (source.storyBible && typeof source.storyBible === "object" ? source.storyBible : null) as StoryBible | null;
+  const chapter = { index: chapterIndex, title: String(current.title ?? ""), summary: String(current.summary ?? "") };
+  const scenePlan = storyBible ? planScene(storyBible, chapter, chapterIndex) : null;
   return {
     book: source.book ?? source,
-    chapter: { index: chapterIndex, title: current.title, summary: current.summary },
+    chapter,
+    storyBible: formatStoryBibleForPrompt(storyBible),
+    continuityMemory: source.continuityMemory ?? null,
+    scenePlan,
     previousChapters: chapters.filter((chapter) => Number(chapter.chapter_index) < chapterIndex && chapter.status === "complete").slice(-2).map((chapter) => ({
       index: chapter.chapter_index, title: chapter.title, summary: chapter.summary, ending: String(chapter.content ?? "").slice(-1200),
     })),
@@ -80,6 +87,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!safety.safe) return Response.json({ error: safety.reason }, { status: 422 });
   const databaseContext = await getBookContext(user.id,id,chapterIndex);
   const storedChapter = (databaseContext?.chapters as Array<Record<string, unknown>> | undefined)?.find((item) => Number(item.chapter_index) === chapterIndex);
+  const plannedSummary = String(storedChapter?.summary ?? (input.chapter as Record<string, unknown> | undefined)?.summary ?? `第${chapterIndex}章推进人物、关系或世界状态`);
   const isResume = input.resume === true && storedChapter?.status === "interrupted" && String(storedChapter.content ?? "").trim().length > 0;
   const quota = isResume ? { allowed: true, resetAt: null } : await consumeAiQuota(user.id, user.accessTier);
   if (!quota.allowed) { await captureServerEvent(user.id,"quota_blocked",{kind:"ai"}); return Response.json({ error: "今日 AI 免费次数已用完，明日零点恢复。", code: "QUOTA_EXCEEDED", resetAt: quota.resetAt }, { status: 429 }); }
@@ -94,7 +102,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const send = (payload: object) => controller.enqueue(encoder.encode(sse(payload)));
       const saveAndTrace = async (content: string, summary: string, status: "complete" | "interrupted") => {
         traceGeneration("SAVE", { generationId, chapterNumber: chapterIndex, status, length: content.length, tail: debugTail(content) });
-        await saveChapter(id, chapterIndex, content, summary, status);
+        const canonicalSummary = plannedSummary || summary;
+        await saveChapter(id, chapterIndex, content, canonicalSummary, status);
+        if (status === "complete") {
+          const bible = await updateStoryBibleAfterChapter(id, chapterIndex, content, canonicalSummary);
+          traceGeneration("STORY BIBLE", { generationId, chapterNumber: chapterIndex, updated: Boolean(bible), lastUpdatedChapter: bible?.continuity.last_updated_chapter ?? null, editorialNotes: bible?.continuity.editorial_notes.length ?? 0 });
+        }
         if (traceEnabled && hasDatabase()) {
           const verified = await getBookContext(user.id, id, chapterIndex);
           const saved = (verified?.chapters as Array<Record<string, unknown>> | undefined)?.find((item) => Number(item.chapter_index) === chapterIndex);
@@ -131,7 +144,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             const prompt = `${isResume ? "继续完成上一段被中断的原创小说正文。" : `创作原创小说第${chapterIndex}章正文。`}\n上下文：${JSON.stringify(generationContext)}\n规则：从当前正文末尾自然衔接；不重写标题、不复述已完成内容；保持人物、视角、时间线与情节一致；若中断在半句话，优先完成该句；推进本章的具体场景，并在真正完成时用自然收束。只输出正文，不要解释或 Markdown。`;
             traceGeneration("AI REQUEST", { generationId, provider: "deepseek", model: process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash", maxTokens: tokenBudget, promptLength: prompt.length });
             const upstream = await deepSeekStream([
-              { role: "system", content: generationSystemPrompt() },
+              { role: "system", content: `${generationSystemPrompt()}\n\n${longFormNarrativeContract()}` },
               { role: "user", content: prompt },
             ], providerController.signal, tokenBudget);
             traceGeneration("AI RESPONSE", { generationId, providerStatus: upstream.status, contentType: upstream.headers.get("content-type") });

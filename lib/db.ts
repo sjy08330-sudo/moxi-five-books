@@ -1,5 +1,6 @@
 import { neon } from "@neondatabase/serverless";
 import { blendPreference, normalizeVector } from "./story";
+import { applyCompletedChapterToBible, compactCanon, createInitialStoryBible, type StoryBible } from "./story-bible";
 import type { BookPlan, StoryDraft } from "./types";
 import type { AccessTier } from "./auth/server";
 
@@ -53,12 +54,15 @@ export async function persistBook(userId: string, draft: StoryDraft, plan: BookP
   if (!hasDatabase()) return;
   const sql = sqlClient();
   const vector = `[${normalizeVector(plan.styleVector).join(",")}]`;
+  const bible = createInitialStoryBible(draft, plan);
   await sql.transaction([
     sql.query(`INSERT INTO books (id,user_id,title,status,genres,relationship,length_mode,chapter_count,target_words,font,protagonist_a,protagonist_b,core_element,logline,world_rules,style_vector)
       VALUES ($1,$2,$3,'serial',$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::vector)`,
       [plan.id,userId,plan.title,JSON.stringify(draft.genres),draft.relationships.join(" · "),draft.lengthMode,draft.chapterCount,({short:2000,medium:3500,long:5000,serial:4500}[draft.lengthMode])*draft.chapterCount,draft.font,plan.protagonistA,plan.protagonistB,plan.coreElement,plan.logline,JSON.stringify(plan.worldRules),vector]),
     sql.query(`INSERT INTO book_volumes (book_id,volume_index,title,chapter_count,outline) VALUES ($1,1,'第一卷',$2,$3::jsonb)`, [plan.id,draft.chapterCount,JSON.stringify(plan.outline)]),
     ...plan.outline.map((chapter) => sql.query(`INSERT INTO chapters (book_id,volume_index,chapter_index,title,status,summary) VALUES ($1,1,$2,$3,'pending',$4)`, [plan.id,chapter.index,chapter.title,chapter.summary])),
+    sql.query(`INSERT INTO story_bibles (book_id,version,data) VALUES ($1,2,$2::jsonb)`, [plan.id,JSON.stringify(bible)]),
+    sql.query(`INSERT INTO chapter_memories (book_id,canon,unresolved_hooks) VALUES ($1,$2::jsonb,$3::jsonb)`, [plan.id,JSON.stringify(compactCanon(bible)),JSON.stringify(bible.unresolved)]),
   ]);
 }
 
@@ -90,13 +94,79 @@ export async function saveChapter(bookId: string, chapterIndex: number, content:
   ]);
 }
 
+function parseStoryBible(value: unknown): StoryBible | null {
+  if (!value) return null;
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    return parsed && typeof parsed === "object" && "version" in parsed ? parsed as StoryBible : null;
+  } catch { return null; }
+}
+
+function jsonStringList(value: unknown, fallback: string[]) {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string" && Boolean(item.trim()));
+  if (typeof value === "string") {
+    try { return jsonStringList(JSON.parse(value), fallback); } catch { return value ? [value] : fallback; }
+  }
+  return fallback;
+}
+
+/** Brings first-stage books into the new memory system on their next read. */
+function bootstrapStoryBible(book: Record<string, unknown>, outline: unknown) {
+  const chapterCount = [5, 10, 15, 20].includes(Number(book.chapter_count)) ? Number(book.chapter_count) as StoryDraft["chapterCount"] : 10;
+  const lengthMode = ["short", "medium", "long", "serial"].includes(String(book.length_mode)) ? String(book.length_mode) as StoryDraft["lengthMode"] : "medium";
+  const font = ["song", "wenkai", "source-serif"].includes(String(book.font)) ? String(book.font) as StoryDraft["font"] : "song";
+  const draft: StoryDraft = {
+    genres: jsonStringList(book.genres, ["都市情感"]), relationships: String(book.relationship ?? "无CP").split(/[·、/]/).filter(Boolean).slice(0, 2), dynamics: ["关系推进"], tone: "克制", perspective: "第三人称-限知", ending: "HE",
+    protagonistA: String(book.protagonist_a ?? "主角甲"), protagonistB: String(book.protagonist_b ?? "主角乙"), coreElement: String(book.core_element ?? "核心事件"), customElements: [], lengthMode, chapterCount, font,
+  };
+  const chapters = Array.isArray(outline) ? outline.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object").map((item, index) => ({ index: Number(item.index) || index + 1, title: String(item.title ?? `第${index + 1}章`), summary: String(item.summary ?? "推进人物与关系状态") })) : [];
+  const plan: BookPlan = {
+    id: String(book.id), title: String(book.title), logline: String(book.logline ?? "人物被共同事件卷入新的选择"), worldRules: jsonStringList(book.world_rules, ["选择会留下后果"]), protagonistA: draft.protagonistA, protagonistB: draft.protagonistB, coreElement: draft.coreElement,
+    outline: chapters.length ? chapters : Array.from({ length: chapterCount }, (_, index) => ({ index: index + 1, title: `第${index + 1}章`, summary: "推进人物与关系状态" })), styleVector: Array(24).fill(0),
+  };
+  return createInitialStoryBible(draft, plan);
+}
+
+/** Persists a compact canon after a completed chapter; chapter prose is never modified here. */
+export async function updateStoryBibleAfterChapter(bookId: string, chapterIndex: number, content: string, summary: string) {
+  if (!hasDatabase()) return null;
+  const sql = sqlClient();
+  const rows = await sql.query(`SELECT data FROM story_bibles WHERE book_id=$1`, [bookId]) as Array<{ data: unknown }>;
+  const bible = parseStoryBible(rows[0]?.data);
+  if (!bible) return null;
+  const chapters = await sql.query(`SELECT chapter_index,title,summary FROM chapters WHERE book_id=$1 AND chapter_index=$2`, [bookId,chapterIndex]) as Array<{ chapter_index: number; title: string; summary: string }>;
+  const chapter = chapters[0] ? { index: chapters[0].chapter_index, title: chapters[0].title, summary: summary || chapters[0].summary } : undefined;
+  const updated = applyCompletedChapterToBible(bible, chapter, chapterIndex, content);
+  await sql.transaction([
+    sql.query(`UPDATE story_bibles SET data=$2::jsonb,version=2,updated_at=now() WHERE book_id=$1`, [bookId,JSON.stringify(updated)]),
+    sql.query(`INSERT INTO chapter_memories (book_id,canon,unresolved_hooks,updated_at) VALUES ($1,$2::jsonb,$3::jsonb,now()) ON CONFLICT(book_id) DO UPDATE SET canon=excluded.canon,unresolved_hooks=excluded.unresolved_hooks,updated_at=now()`, [bookId,JSON.stringify(compactCanon(updated)),JSON.stringify(updated.unresolved)]),
+  ]);
+  return updated;
+}
+
 export async function getBookContext(userId: string, bookId: string, chapterIndex: number) {
   if (!hasDatabase()) return null;
   const sql = sqlClient();
-  const books = await sql.query(`SELECT id,title,genres,relationship,protagonist_a,protagonist_b,core_element,logline,world_rules FROM books WHERE id=$1 AND user_id=$2`, [bookId,userId]) as Array<Record<string, unknown>>;
+  const books = await sql.query(`SELECT id,title,genres,relationship,protagonist_a,protagonist_b,core_element,logline,world_rules,length_mode,chapter_count,font FROM books WHERE id=$1 AND user_id=$2`, [bookId,userId]) as Array<Record<string, unknown>>;
   if (!books[0]) return null;
-  const chapters = await sql.query(`SELECT chapter_index,title,content,summary,status FROM chapters WHERE book_id=$1 AND chapter_index <= $2 ORDER BY chapter_index`, [bookId,chapterIndex]) as Array<Record<string, unknown>>;
-  return { book: books[0], chapters };
+  const [chapters, bibles, memories, volumes] = await Promise.all([
+    sql.query(`SELECT chapter_index,title,content,summary,status FROM chapters WHERE book_id=$1 AND chapter_index <= $2 ORDER BY chapter_index`, [bookId,chapterIndex]) as Promise<Array<Record<string, unknown>>>,
+    sql.query(`SELECT data FROM story_bibles WHERE book_id=$1`, [bookId]),
+    sql.query(`SELECT canon,unresolved_hooks FROM chapter_memories WHERE book_id=$1`, [bookId]),
+    sql.query(`SELECT outline FROM book_volumes WHERE book_id=$1 AND volume_index=1`, [bookId]),
+  ]);
+  const bibleRows = bibles as Array<{ data: unknown }>;
+  const memoryRows = memories as Array<{ canon: unknown; unresolved_hooks: unknown }>;
+  const volumeRows = volumes as Array<{ outline: unknown }>;
+  let storyBible = parseStoryBible(bibleRows[0]?.data);
+  if (!storyBible) {
+    storyBible = bootstrapStoryBible(books[0], volumeRows[0]?.outline);
+    await sql.transaction([
+      sql.query(`INSERT INTO story_bibles (book_id,version,data) VALUES ($1,2,$2::jsonb) ON CONFLICT(book_id) DO NOTHING`, [bookId,JSON.stringify(storyBible)]),
+      sql.query(`INSERT INTO chapter_memories (book_id,canon,unresolved_hooks) VALUES ($1,$2::jsonb,$3::jsonb) ON CONFLICT(book_id) DO NOTHING`, [bookId,JSON.stringify(compactCanon(storyBible)),JSON.stringify(storyBible.unresolved)]),
+    ]);
+  }
+  return { book: books[0], chapters, storyBible, continuityMemory: memoryRows[0] ?? null };
 }
 
 export async function listUserBooks(userId: string, filter: string) {
