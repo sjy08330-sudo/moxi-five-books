@@ -64,6 +64,37 @@ test("desktop creation flow reaches a streamed first chapter", async ({ page }, 
   }
 });
 
+test("an interrupted stream is never presented as a completed chapter", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium-desktop", "desktop flow only");
+  let interruptedRequests = 0;
+  await page.route("**/api/books/*/chapters/2/generate", async (route) => {
+    interruptedRequests += 1;
+    await route.fulfill({
+      contentType: "text/event-stream; charset=utf-8",
+      body: [
+        'data: {"type":"start","state":"generating"}',
+        'data: {"type":"delta","delta":"沈青梧沉默了片刻，忽然笑了：\\n\\n“那就奇怪了。我碰"}',
+        'data: {"type":"interrupted","finishReason":"length","resume":true}',
+        "",
+      ].join("\n\n"),
+    });
+  });
+
+  await page.getByRole("button", { name: "一键随机生成" }).click();
+  await page.getByRole("button", { name: "研墨成文" }).click();
+  await expect(page.locator(".chapter-content")).toContainText("雨丝斜斜地穿过青瓦", { timeout: 30_000 });
+  await page.getByRole("button", { name: "继续生成下一章" }).click();
+
+  await expect(page.getByText("本章生成暂时中断", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "继续完成本章" }).first()).toBeVisible();
+  await expect(page.locator(".chapter-content")).toContainText("我碰");
+  expect(interruptedRequests).toBe(4);
+  if (qaDir) {
+    await hideDevelopmentChrome(page);
+    await page.screenshot({ path: path.join(qaDir, "moxi-generation-interrupted.png"), fullPage: false });
+  }
+});
+
 test("mobile studio remains usable without horizontal overflow", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium-mobile", "mobile flow only");
   await expect(page.getByRole("button", { name: "研墨成文" })).toBeVisible();

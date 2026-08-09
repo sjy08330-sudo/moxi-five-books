@@ -38,7 +38,7 @@ export type Chapter = {
   title: string;
   content: string;
   summary: string;
-  status: "pending" | "generating" | "complete" | "failed";
+  status: "pending" | "generating" | "complete" | "interrupted" | "failed";
 };
 
 export type LibraryBook = {

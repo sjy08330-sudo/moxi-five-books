@@ -7,6 +7,7 @@ import { AlertIcon, BookIcon, DownloadIcon, FeatherIcon, HeartIcon, MoonIcon, Pl
 import { formatChineseCount } from "@/lib/story";
 import type { BookPlan, Chapter, FontChoice, LibraryBook, StoryDraft } from "@/lib/types";
 import { captureProductEvent } from "@/lib/client-analytics";
+import { appendContinuation, MAX_AUTOMATIC_CONTINUATIONS } from "@/lib/generation";
 
 function makeChapters(book: LibraryBook, plan?: BookPlan): Chapter[] {
   const outline = plan?.outline ?? [];
@@ -18,6 +19,32 @@ function makeChapters(book: LibraryBook, plan?: BookPlan): Chapter[] {
     summary: outline[index]?.summary ?? "",
     status: "pending",
   }));
+}
+
+type ChapterStreamEvent = {
+  type: "start" | "delta" | "completed" | "interrupted" | "error";
+  delta?: string;
+  error?: string;
+  finishReason?: string | null;
+  resume?: boolean;
+};
+
+function parseSseEvent(rawEvent: string): ChapterStreamEvent | null {
+  const data = rawEvent
+    .split("\n")
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.replace(/^data:\s?/, ""))
+    .join("\n");
+  if (!data || data === "[DONE]") return null;
+  try {
+    return JSON.parse(data) as ChapterStreamEvent;
+  } catch {
+    return null;
+  }
+}
+
+function delay(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 export function LibraryWorkspace() {
@@ -35,6 +62,7 @@ export function LibraryWorkspace() {
   const [preferenceCleared,setPreferenceCleared]=useState(false);
   const [loading, setLoading] = useState(true);
   const autoGenerateStarted = useRef(false);
+  const activeGenerationId = useRef<string | null>(null);
 
   useEffect(()=>{
     let cancelled=false;
@@ -90,34 +118,102 @@ export function LibraryWorkspace() {
     if (!activeBook) return;
     const next = chapters.find((chapter) => chapter.status !== "complete");
     if (!next) return;
+    const generationId = crypto.randomUUID();
+    activeGenerationId.current = generationId;
+    const isCurrentGeneration = () => activeGenerationId.current === generationId;
+    const wasInterrupted = next.status === "interrupted";
+    let content = wasInterrupted ? next.content : "";
+    let continuationCount = 0;
+    let finished = false;
+    let finalError = "";
     setGenerating(true); setError(""); setActiveChapter(next.index);
-    setChaptersByBook((current) => ({ ...current, [activeBook.id]: chapters.map((chapter) => chapter.index === next.index ? { ...chapter, status: "generating", content: "" } : chapter) }));
+    setChaptersByBook((current) => ({
+      ...current,
+      [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index
+        ? { ...chapter, status: "generating", content }
+        : chapter),
+    }));
     try {
-      const response = await fetch(`/api/books/${activeBook.id}/chapters/${next.index}/generate`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": `${activeBook.id}-${next.index}` }, body: JSON.stringify({ title: activeBook.title, chapter: next, recentChapters: chapters.filter((chapter) => chapter.status === "complete").slice(-2) }) });
-      if (!response.ok || !response.body) { const body = await response.json().catch(() => ({})); throw new Error(body.error ?? "章节生成失败"); }
-      const reader = response.body.getReader(); const decoder = new TextDecoder(); let content = ""; let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read(); if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split("\n\n"); buffer = events.pop() ?? "";
-        for (const event of events) {
-          const dataLine = event.split("\n").find((line) => line.startsWith("data: "));
-          if (!dataLine) continue;
-          const payload = JSON.parse(dataLine.slice(6)) as { type: string; delta?: string; error?: string };
-          if (payload.type === "delta" && payload.delta) {
-            content += payload.delta;
-            setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, content } : chapter) }));
-          }
-          if (payload.type === "error") throw new Error(payload.error ?? "章节生成失败");
+      while (!finished && continuationCount <= MAX_AUTOMATIC_CONTINUATIONS) {
+        if (!isCurrentGeneration()) return;
+        let terminal: ChapterStreamEvent["type"] | null = null;
+        const response = await fetch(`/api/books/${activeBook.id}/chapters/${next.index}/generate`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": `${activeBook.id}-${next.index}-${generationId}-${continuationCount}`,
+            "x-generation-id": generationId,
+          },
+          body: JSON.stringify({
+            title: activeBook.title,
+            chapter: { ...next, content },
+            recentChapters: chapters.filter((chapter) => chapter.status === "complete").slice(-2),
+            resume: wasInterrupted || continuationCount > 0,
+            generationId,
+          }),
+        });
+        if (!response.ok || !response.body) {
+          const body = await response.json().catch(() => ({}));
+          throw new Error(body.error ?? "章节生成失败");
         }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        const applyEvent = (payload: ChapterStreamEvent | null) => {
+          if (!payload || !isCurrentGeneration()) return;
+          if (payload.type === "delta" && payload.delta) {
+            content = appendContinuation(content, payload.delta);
+            setChaptersByBook((current) => ({
+              ...current,
+              [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index
+                ? { ...chapter, content }
+                : chapter),
+            }));
+          }
+          if (payload.type === "completed" || payload.type === "interrupted" || payload.type === "error") {
+            terminal = payload.type;
+            if (payload.error) finalError = payload.error;
+          }
+        };
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split("\n\n");
+          buffer = events.pop() ?? "";
+          events.forEach((event) => applyEvent(parseSseEvent(event)));
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) applyEvent(parseSseEvent(buffer));
+        if (!isCurrentGeneration()) return;
+        if (terminal === "completed") {
+          finished = true;
+          break;
+        }
+        if (terminal === "error") break;
+        continuationCount += 1;
+        if (continuationCount <= MAX_AUTOMATIC_CONTINUATIONS) await delay(continuationCount === 1 ? 420 : 900);
       }
-      if (!content.trim()) throw new Error("本章没有生成有效正文，请重试。");
-      setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, content, status: "complete", summary: "本章已完成，人物状态与伏笔记忆已同步更新。" } : chapter) }));
-      setBooks((current) => current.map((book) => book.id === activeBook.id ? { ...book, completedChapters: Math.min(book.totalChapters, book.completedChapters + 1), currentWords: book.currentWords + content.length, updatedAt: "刚刚" } : book));
+      if (!isCurrentGeneration()) return;
+      if (!content.trim()) throw new Error("本章没有生成有效正文，请稍后重试。");
+      if (finished) {
+        setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, content, status: "complete", summary: "本章已完成，人物状态与伏笔记忆已同步更新。" } : chapter) }));
+        setBooks((current) => current.map((book) => book.id === activeBook.id ? { ...book, completedChapters: Math.min(book.totalChapters, book.completedChapters + 1), currentWords: book.currentWords + content.length, updatedAt: "刚刚" } : book));
+      } else {
+        const message = finalError || "本章生成暂时中断，已保留正文。点击“继续完成本章”即可从断句处续写。";
+        setError(message);
+        setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, content, status: "interrupted", summary: "正文暂时中断，已保留内容，可继续完成本章。" } : chapter) }));
+      }
     } catch (cause) {
+      if (!isCurrentGeneration()) return;
       setError(cause instanceof Error ? cause.message : "网络波动导致生成中断，请重试。已生成内容不会丢失。");
-      setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, status: "failed" } : chapter) }));
-    } finally { setGenerating(false); }
+      setChaptersByBook((current) => ({ ...current, [activeBook.id]: (current[activeBook.id] ?? chapters).map((chapter) => chapter.index === next.index ? { ...chapter, content, status: content.trim() ? "interrupted" : "failed" } : chapter) }));
+    } finally {
+      if (isCurrentGeneration()) {
+        activeGenerationId.current = null;
+        setGenerating(false);
+      }
+    }
   }, [activeBook, chapters]);
 
   useEffect(() => {
@@ -185,14 +281,14 @@ export function LibraryWorkspace() {
         </section>
 
         <section className="reader-shell">
-          <header className="reader-title"><div><h2>{activeBook.title}</h2><span>{activeBook.genres.join(" · ")} · {activeBook.relationship}</span></div><div><button type="button" className={`heart-button ${activeBook.favorite ? "favorite" : ""}`} onClick={toggleFavorite} aria-label={activeBook.favorite ? "取消收藏" : "收藏作品"}><HeartIcon fill={activeBook.favorite ? "currentColor" : "none"}/></button><button type="button" className="continue-button" onClick={generateChapter} disabled={generating || activeBook.completedChapters >= activeBook.totalChapters}><FeatherIcon size={18}/>{generating ? "正在续写…" : "继续生成下一章"}</button></div></header>
+          <header className="reader-title"><div><h2>{activeBook.title}</h2><span>{activeBook.genres.join(" · ")} · {activeBook.relationship}</span></div><div><button type="button" className={`heart-button ${activeBook.favorite ? "favorite" : ""}`} onClick={toggleFavorite} aria-label={activeBook.favorite ? "取消收藏" : "收藏作品"}><HeartIcon fill={activeBook.favorite ? "currentColor" : "none"}/></button><button type="button" className="continue-button" onClick={generateChapter} disabled={generating || activeBook.completedChapters >= activeBook.totalChapters}><FeatherIcon size={18}/>{generating ? "正在续写…" : selectedChapter.status === "interrupted" ? "继续完成本章" : "继续生成下一章"}</button></div></header>
           <div className="reader-toolbar"><span>字体</span>{(["song", "wenkai", "source-serif"] as FontChoice[]).map((font, index) => <button type="button" key={font} className={activeBook.font === font ? "selected" : ""} onClick={() => setFont(font)}>{["宋体", "霞鹜文楷", "思源宋体"][index]}</button>)}<span>字号</span><button type="button" onClick={() => setFontSize((size) => Math.max(14, size - 1))}>A−</button><button type="button" onClick={() => setFontSize((size) => Math.min(26, size + 1))}>A+</button><button type="button" onClick={() => setNight((value) => !value)}><MoonIcon size={16}/>夜间</button><div className="export-menu"><button type="button" onClick={() => exportBook("txt")}><DownloadIcon size={16}/>导出 TXT</button><button type="button" onClick={() => exportBook("md")}>MD</button></div></div>
           <div className="reader-body">
-            <aside className="chapter-list"><h3>章节目录 <small>悬停可阅梗概</small></h3>{chapters.map((chapter) => <button type="button" key={chapter.id} onClick={() => setActiveChapter(chapter.index)} className={chapter.index === selectedChapter.index ? "selected" : ""} disabled={chapter.status === "pending"} aria-describedby={`chapter-outline-${chapter.id}`}><span>第{chapter.index}章</span><em>{chapter.title}</em><i>{chapter.status === "complete" ? "✓" : chapter.status === "generating" ? "墨" : chapter.status === "failed" ? "!" : "◇"}</i><span id={`chapter-outline-${chapter.id}`} role="tooltip" className="chapter-outline">{chapter.summary || "本章尚待落笔。"}</span></button>)}<button type="button" className="outline-button" onClick={generateChapter} disabled={generating}><PlusIcon size={16}/>续写下一章</button></aside>
-            <article className={`chapter-content font-${activeBook.font}`} style={{ fontSize }}><h3>第{selectedChapter.index}章　{selectedChapter.title}</h3>{selectedChapter.status === "generating" && !selectedChapter.content && <p className="ink-loading">墨迹正在纸上洇开……</p>}{(selectedChapter.content || "此章尚未落笔。").split("\n\n").map((paragraph, index) => <p key={index}>{paragraph}</p>)}</article>
+            <aside className="chapter-list"><h3>章节目录 <small>悬停可阅梗概</small></h3>{chapters.map((chapter) => <button type="button" key={chapter.id} onClick={() => setActiveChapter(chapter.index)} className={chapter.index === selectedChapter.index ? "selected" : ""} disabled={chapter.status === "pending"} aria-describedby={`chapter-outline-${chapter.id}`}><span>第{chapter.index}章</span><em>{chapter.title}</em><i>{chapter.status === "complete" ? "✓" : chapter.status === "generating" ? "墨" : chapter.status === "interrupted" || chapter.status === "failed" ? "!" : "◇"}</i><span id={`chapter-outline-${chapter.id}`} role="tooltip" className="chapter-outline">{chapter.summary || "本章尚待落笔。"}</span></button>)}<button type="button" className="outline-button" onClick={generateChapter} disabled={generating}><PlusIcon size={16}/>{selectedChapter.status === "interrupted" ? "继续完成本章" : "续写下一章"}</button></aside>
+            <article className={`chapter-content font-${activeBook.font}`} style={{ fontSize }}><h3>第{selectedChapter.index}章　{selectedChapter.title}</h3>{selectedChapter.status === "generating" && !selectedChapter.content && <p className="ink-loading">墨迹正在纸上洇开……</p>}{(selectedChapter.content || "此章尚未落笔。").split("\n\n").map((paragraph, index) => <p key={index}>{paragraph}</p>)}{selectedChapter.status === "interrupted" && <aside className="chapter-interrupted" role="status"><strong>本章生成暂时中断</strong><span>已保留现有正文；点击“继续完成本章”会从末尾自然续写。</span><button type="button" onClick={generateChapter} disabled={generating}>继续完成本章</button></aside>}</article>
           </div>
           <footer className="preference-footer"><div><h3>偏好印记 <small>收藏会更新 24 维风格向量，并影响下一次生成</small></h3><div>{preferenceCleared ? <span>尚未形成新的偏好</span> : activeBook.favorite ? [...activeBook.genres, activeBook.relationship, "已融入个性化向量"].map((tag) => <span key={tag}>{tag}</span>) : <span>点亮爱心后，系统才会学习这本书的风格倾向</span>}</div></div><button type="button" onClick={clearPersonalization} disabled={preferenceCleared}>{preferenceCleared?"已清除":"清除个性化偏好"}</button></footer>
-          {error && <div className="generation-error" role="alert"><AlertIcon/><div><strong>生成失败</strong><p>{error}</p></div><button type="button" onClick={generateChapter}>重试</button></div>}
+          {error && <div className="generation-error" role="alert"><AlertIcon/><div><strong>{selectedChapter.status === "interrupted" ? "生成暂时中断" : "生成失败"}</strong><p>{error}</p></div><button type="button" onClick={generateChapter}>{selectedChapter.status === "interrupted" ? "继续完成本章" : "重试"}</button></div>}
         </section>
       </main>
     </AppShell>

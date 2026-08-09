@@ -81,11 +81,11 @@ export async function setBookFavorite(userId: string, bookId: string, favorite: 
   return { favoriteCount: rows.length };
 }
 
-export async function saveChapter(bookId: string, chapterIndex: number, content: string, summary: string) {
+export async function saveChapter(bookId: string, chapterIndex: number, content: string, summary: string, status: "complete" | "interrupted" = "complete") {
   if (!hasDatabase()) return;
   const sql = sqlClient();
   await sql.transaction([
-    sql.query(`UPDATE chapters SET content=$3,summary=$4,status='complete',word_count=$5,updated_at=now() WHERE book_id=$1 AND chapter_index=$2`, [bookId,chapterIndex,content,summary,content.length]),
+    sql.query(`UPDATE chapters SET content=$3,summary=$4,status=$5,word_count=$6,updated_at=now() WHERE book_id=$1 AND chapter_index=$2`, [bookId,chapterIndex,content,summary,status,content.length]),
     sql.query(`UPDATE books SET current_words=(SELECT COALESCE(sum(word_count),0) FROM chapters WHERE book_id=$1),completed_chapters=(SELECT count(*) FROM chapters WHERE book_id=$1 AND status='complete'),updated_at=now() WHERE id=$1`, [bookId]),
   ]);
 }

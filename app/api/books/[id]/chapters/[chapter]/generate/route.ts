@@ -4,6 +4,7 @@ import { deepSeekStream, generationSystemPrompt, hasDeepSeek } from "@/lib/deeps
 import { deterministicSafetyCheck } from "@/lib/content-safety";
 import { captureServerEvent } from "@/lib/analytics";
 import { isDemoMode } from "@/lib/runtime";
+import { appendContinuation, decideGenerationEnd } from "@/lib/generation";
 
 export const maxDuration = 10;
 
@@ -34,6 +35,19 @@ function fallbackChapter(input: Record<string, unknown>, chapterIndex: number) {
   return `${scene}里，${a}把目光停在${clue}上。它和${core}之间本不该有联系，却偏偏在${chapterTitle}这一刻被重新摆到眼前。\n\n${summary} ${turn}\n\n${a}没有立刻追问，只把能确认的细节逐一记下：出现的时间、离开的方向、以及那句被人轻轻带过的话。${b}站在一旁，先是沉默，随后指出了一个更麻烦的事实——他们以为在追查线索，线索也可能正在挑选他们。\n\n等两人离开${scene}时，原本无关紧要的${clue}已经变成下一步唯一的入口。远处传来新的动静，逼得他们必须立刻作出选择。`;
 }
 
+function compactGenerationContext(source: Record<string, unknown>, chapterIndex: number) {
+  const chapters = Array.isArray(source.chapters) ? source.chapters.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object") : [];
+  const current = chapters.find((chapter) => Number(chapter.chapter_index) === chapterIndex) ?? (source.chapter as Record<string, unknown> | undefined) ?? {};
+  return {
+    book: source.book ?? source,
+    chapter: { index: chapterIndex, title: current.title, summary: current.summary },
+    previousChapters: chapters.filter((chapter) => Number(chapter.chapter_index) < chapterIndex && chapter.status === "complete").slice(-2).map((chapter) => ({
+      index: chapter.chapter_index, title: chapter.title, summary: chapter.summary, ending: String(chapter.content ?? "").slice(-1200),
+    })),
+    currentEnding: String(current.content ?? "").slice(-1800),
+  };
+}
+
 export async function POST(request: Request, context: { params: Promise<{ id: string; chapter: string }> }) {
   const started = Date.now(); const encoder = new TextEncoder();
   const user = await getCurrentUser();
@@ -43,57 +57,99 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const input = await request.json();
   const safety = deterministicSafetyCheck(JSON.stringify(input));
   if (!safety.safe) return Response.json({ error: safety.reason }, { status: 422 });
-  const [quota, databaseContext] = await Promise.all([
-    consumeAiQuota(user.id, user.accessTier),
-    getBookContext(user.id,id,chapterIndex),
-  ]);
+  const databaseContext = await getBookContext(user.id,id,chapterIndex);
+  const storedChapter = (databaseContext?.chapters as Array<Record<string, unknown>> | undefined)?.find((item) => Number(item.chapter_index) === chapterIndex);
+  const isResume = input.resume === true && storedChapter?.status === "interrupted" && String(storedChapter.content ?? "").trim().length > 0;
+  const quota = isResume ? { allowed: true, resetAt: null } : await consumeAiQuota(user.id, user.accessTier);
   if (!quota.allowed) { await captureServerEvent(user.id,"quota_blocked",{kind:"ai"}); return Response.json({ error: "今日 AI 免费次数已用完，明日零点恢复。", code: "QUOTA_EXCEEDED", resetAt: quota.resetAt }, { status: 429 }); }
   if (hasDatabase() && !databaseContext) return Response.json({ error: "作品不存在或无权访问。" }, { status: 404 });
 
   const stream = new ReadableStream({
     async start(controller) {
-      let complete = "";
+      let complete = isResume ? String(storedChapter?.content ?? "") : "";
+      let finalStatus: "complete" | "interrupted" = "interrupted";
       const send = (payload: object) => controller.enqueue(encoder.encode(sse(payload)));
-      send({ type: "start", chapter: chapterIndex });
+      send({ type: "start", chapter: chapterIndex, state: isResume ? "continuing" : "generating", resume: isResume });
       try {
         if (!hasDeepSeek() && isDemoMode()) {
           for (const piece of DEMO_TEXT.match(/[\s\S]{1,24}/g) ?? []) { complete += piece; send({ type: "delta", delta: piece }); await new Promise((resolve) => setTimeout(resolve, 16)); }
+          await saveChapter(id,chapterIndex,complete,"本章推进核心冲突，并更新人物关系与未解伏笔。","complete");
+          finalStatus = "complete";
+          send({ type: "completed", wordCount: complete.length, finishReason: "stop" });
         } else {
-          const generationContext = databaseContext ?? input;
+          const generationContext = compactGenerationContext((databaseContext ?? input) as Record<string, unknown>, chapterIndex);
           const providerController = new AbortController();
-          const providerTimer = setTimeout(() => providerController.abort(), 8_100);
+          const providerTimer = setTimeout(() => providerController.abort(), 8_000);
+          let finishReason: string | null = null;
+          let receivedDone = false;
+          let rawContinuation = "";
+          let emitted = false;
+          const flushContinuation = () => {
+            if (!rawContinuation) return;
+            const merged = appendContinuation(complete, rawContinuation);
+            const delta = merged.slice(complete.length);
+            complete = merged;
+            rawContinuation = "";
+            emitted = true;
+            if (delta) send({ type: "delta", delta });
+          };
           try {
             const upstream = await deepSeekStream([
               { role: "system", content: generationSystemPrompt() },
-              { role: "user", content: `续写原创小说第${chapterIndex}章。上下文：${JSON.stringify(generationContext)}。本章必须围绕当前章节标题与摘要推进，和已完成章节在场景、冲突、线索、开头句式上明显不同；不要复述前章。写700至900个汉字，完成一个具体场景、发生一次不可逆变化，并以自然钩子收束。只输出正文，不要标题、解释或Markdown。` },
-            ], providerController.signal, 1000);
+              { role: "user", content: `${isResume ? "继续完成上一段被中断的原创小说正文。" : `创作原创小说第${chapterIndex}章正文。`}\n上下文：${JSON.stringify(generationContext)}\n规则：从当前正文末尾自然衔接；不重写标题、不复述已完成内容；保持人物、视角、时间线与情节一致；若中断在半句话，优先完成该句；推进本章的具体场景，并在真正完成时用自然收束。只输出正文，不要解释或 Markdown。` },
+            ], providerController.signal, 1400);
             if (!upstream.body) throw new Error("EMPTY_STREAM");
             const reader = upstream.body.getReader(); const decoder = new TextDecoder(); let buffer = "";
+            const consumeEvent = (event: string) => {
+              const data = event.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.replace(/^data:\s?/, "")).join("\n");
+              if (!data) return;
+              if (data === "[DONE]") { receivedDone = true; return; }
+              try {
+                const parsed = JSON.parse(data) as { choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>; finish_reason?: string | null };
+                const choice = parsed.choices?.[0];
+                if (choice?.finish_reason !== undefined && choice.finish_reason !== null) finishReason = choice.finish_reason;
+                const delta = choice?.delta?.content;
+                if (delta) {
+                  rawContinuation += delta;
+                  if (!emitted && rawContinuation.length >= 96) flushContinuation();
+                  else if (emitted) flushContinuation();
+                }
+              } catch { /* A malformed provider event is handled as an interrupted stream below. */ }
+            };
             while (true) {
               const { value, done } = await reader.read(); if (done) break;
               buffer += decoder.decode(value, { stream: true });
-              const lines = buffer.split("\n"); buffer = lines.pop() ?? "";
-              for (const line of lines) {
-                if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
-                try { const parsed = JSON.parse(line.slice(6)) as {choices?:Array<{delta?:{content?:string}}>}; const delta = parsed.choices?.[0]?.delta?.content; if (delta) { complete += delta; send({type:"delta",delta}); } } catch { /* Ignore provider keepalive lines. */ }
-              }
+              const events = buffer.split("\n\n"); buffer = events.pop() ?? "";
+              events.forEach(consumeEvent);
             }
-          } catch {
-            if (!complete.trim()) {
-              complete = fallbackChapter(generationContext as Record<string, unknown>, chapterIndex);
-              for (const piece of complete.match(/[\s\S]{1,72}/g) ?? []) send({ type: "delta", delta: piece });
-            }
+            buffer += decoder.decode();
+            if (buffer.trim()) consumeEvent(buffer);
+          } catch (error) {
+            const aborted = error instanceof Error && error.name === "AbortError";
+            finishReason = aborted ? "timeout" : "stream_error";
           } finally { clearTimeout(providerTimer); }
+          flushContinuation();
           if (!complete.trim()) {
-            complete = fallbackChapter(generationContext as Record<string, unknown>, chapterIndex);
-            for (const piece of complete.match(/[\s\S]{1,72}/g) ?? []) send({ type: "delta", delta: piece });
+            send({ type: "error", error: "本次没有收到可保存的正文，请稍后重试。" });
+            return;
+          }
+          const outputSafety = deterministicSafetyCheck(complete);
+          if (!outputSafety.safe) {
+            await saveChapter(id, chapterIndex, complete, "本章正文暂时中断，已保留已有内容，可从末尾继续完成。", "interrupted");
+            send({ type: "error", error: "本章内容需要调整后才能继续展示，已保留此前生成的正文。", resume: true });
+            return;
+          }
+          const state = decideGenerationEnd(receivedDone ? finishReason : null, complete);
+          if (state === "completed") {
+            await saveChapter(id,chapterIndex,complete,"本章推进核心冲突，并更新人物关系与未解伏笔。","complete");
+            finalStatus = "complete";
+            send({ type: "completed", wordCount: complete.length, finishReason });
+          } else {
+            await saveChapter(id,chapterIndex,complete,"本章正文暂时中断，已保留已有内容，可从末尾继续完成。","interrupted");
+            send({ type: "interrupted", wordCount: complete.length, finishReason: finishReason ?? "unknown", resume: true });
           }
         }
-        const outputSafety = deterministicSafetyCheck(complete);
-        if (!outputSafety.safe) throw new Error("UNSAFE_OUTPUT");
-        await saveChapter(id,chapterIndex,complete,"本章推进核心冲突，并更新人物关系与未解伏笔。");
-        send({ type: "completed", wordCount: complete.length });
-        void captureServerEvent(user.id,"chapter_completed",{latency_ms:Date.now()-started,chapter:chapterIndex,characters:complete.length});
+        void captureServerEvent(user.id, finalStatus === "complete" ? "chapter_completed" : "chapter_interrupted", {latency_ms:Date.now()-started,chapter:chapterIndex,characters:complete.length});
       } catch {
         send({ type: "error", error: "网络波动或内容校验导致生成中断。已完成章节不会丢失。" });
         void captureServerEvent(user.id,"chapter_failed",{latency_ms:Date.now()-started,chapter:chapterIndex});
